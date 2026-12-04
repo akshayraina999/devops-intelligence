@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { AlertCircle, LoaderCircle } from "lucide-react";
+import { AlertCircle, Info, LoaderCircle } from "lucide-react";
 
 const iconProps = { size: 16, strokeWidth: 1.5 } as const;
 
 interface StateNoticeProps {
-  variant: "loading" | "empty" | "error" | "warn";
+  variant: "loading" | "empty" | "error" | "warn" | "info";
   icon?: ReactNode;
   children: ReactNode;
   action?: ReactNode;
@@ -27,14 +27,21 @@ export function StateNotice({
     );
   }
 
-  if (variant === "error" || variant === "warn") {
-    const tone = variant === "error" ? "state-alert-bad" : "state-alert-warn";
+  if (variant === "error" || variant === "warn" || variant === "info") {
+    const tone =
+      variant === "error"
+        ? "state-alert-bad"
+        : variant === "warn"
+          ? "state-alert-warn"
+          : "state-alert-info";
+    const defaultIcon =
+      variant === "info" ? <Info {...iconProps} /> : <AlertCircle {...iconProps} />;
     return (
       <div
         className={`state-alert ${tone} ${className}`.trim()}
         role={variant === "error" ? "alert" : "status"}
       >
-        {icon ?? <AlertCircle {...iconProps} />}
+        {icon ?? defaultIcon}
         <span>{children}</span>
         {action}
       </div>

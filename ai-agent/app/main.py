@@ -1,3 +1,5 @@
+import inspect
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,11 +11,23 @@ from app.core.config import settings
 from app.core.security import SecurityAndRateLimitMiddleware
 
 
-app = FastAPI(
-    title=settings.app_name,
-    version=settings.app_version,
-    description="Local-first AI-powered DevOps Intelligence Platform",
-)
+_fastapi_kwargs: dict[str, object] = {
+    "title": settings.app_name,
+    "version": settings.app_version,
+    "description": "Local-first AI-powered DevOps Intelligence Platform",
+}
+if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
+    # ChromaDB registers an OpenTelemetry provider on import, triggering FastAPI's
+    # native telemetry ASGI bridge against whichever opentelemetry-api version pip resolves.
+    _fastapi_kwargs["telemetry"] = {
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+        "auto_configure": False,
+    }
+
+app = FastAPI(**_fastapi_kwargs)
 
 
 app.add_middleware(SecurityAndRateLimitMiddleware)

@@ -24,6 +24,7 @@ import {
   InlineAiAnalysis,
   type InlineAnalysisTarget,
 } from "./InlineAiAnalysis";
+import { StateNotice } from "./ui";
 
 type RepoTab = "search" | "files";
 

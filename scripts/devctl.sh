@@ -595,7 +595,7 @@ cmd_test() {
   log_pass "Python AI Agent tests passed"
 
   log_info "Running Frontend TypeScript check & production build..."
-  (cd "$ROOT_DIR/frontend" && ./node_modules/.bin/tsc --noEmit && npm run build)
+  (cd "$ROOT_DIR/frontend" && ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit && npm run build)
   log_pass "Frontend build passed"
 }
 

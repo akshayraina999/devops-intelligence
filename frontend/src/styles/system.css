@@ -494,6 +494,11 @@
   color: var(--status-ok);
 }
 
+.state-alert-info {
+  border: 1px solid var(--status-info-border);
+  color: var(--status-info);
+}
+
 .state-alert > span {
   flex: 1;
   color: var(--text-primary);
