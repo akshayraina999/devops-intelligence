@@ -1,616 +1,1314 @@
 
-import { useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Bot,
   Boxes,
   ChartNoAxesCombined,
   GitBranch,
+  GitFork,
   LayoutDashboard,
   Menu,
-  MessageSquare,
-  Plus,
-  Send,
-  Server,
+  Moon,
   Settings,
+  ShieldAlert,
+  Sun,
   Workflow,
-  Zap,
-  User,
-  Sparkles,
-  AlertCircle,
-  LoaderCircle,
 } from "lucide-react";
-import "./App.css";
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+import {
+  getClusterStatuses,
+  type ClusterPod,
+  type ClusterStatus,
+  type ClusterStatusesResponse,
+} from "./services/devopsApi";
+import {
+  getAiModels,
+  streamAiChat,
+  switchAiModel,
+  type AiModelInfo,
+  type AiSourceReference,
+} from "./services/aiApi";
+import {
+  AiAssistant,
+  type CopilotMessage,
+  type CopilotSession,
+} from "./components/AiAssistant";
+import { ClusterExplorer } from "./components/ClusterExplorer";
+import { RepositoryExplorer } from "./components/RepositoryExplorer";
+import { CicdPipelines } from "./components/CicdPipelines";
+import { ObservabilityHub } from "./components/ObservabilityHub";
+import { IncidentCenter } from "./components/IncidentCenter";
+import { AgentStudio } from "./components/AgentStudio";
+import { SettingsView } from "./components/SettingsView";
+import { MetricCard, StateNotice, StatusBadge, StatusDot } from "./components/ui";
 
-const navigation = [
-  { name: "Overview", icon: LayoutDashboard },
-  { name: "AI Assistant", icon: Bot },
-  { name: "Cluster Explorer", icon: Boxes },
-  { name: "Repository Explorer", icon: GitBranch },
-  { name: "CI/CD Pipelines", icon: Workflow },
-  { name: "Observability", icon: ChartNoAxesCombined },
-];
-
-type ChatMessage = {
+type NavItem = {
   id: string;
-  role: "user" | "assistant";
-  content: string;
+  label: string;
+  hash: string;
+  group: string;
+  icon: typeof LayoutDashboard;
+  status: "operational" | "planned";
 };
 
-type ApiStatus = "checking" | "connected" | "disconnected";
-
-const suggestedQuestions = [
-  "Explain how to troubleshoot CrashLoopBackOff",
-  "How do I investigate a failing Kubernetes deployment?",
-  "Explain Terraform state locking",
-  "How should I structure a GitOps workflow with ArgoCD?",
+const navigationGroups: Array<{ label: string; items: NavItem[] }> = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "Overview", label: "Overview", hash: "overview", group: "Workspace", icon: LayoutDashboard, status: "operational" },
+      { id: "AI Assistant", label: "AI Assistant", hash: "ai-assistant", group: "Workspace", icon: Bot, status: "operational" },
+    ],
+  },
+  {
+    label: "Infrastructure & Delivery",
+    items: [
+      { id: "Cluster Explorer", label: "Kubernetes", hash: "kubernetes", group: "Infrastructure & Delivery", icon: Boxes, status: "operational" },
+      { id: "CI/CD Pipelines", label: "Deployments", hash: "deployments", group: "Infrastructure & Delivery", icon: Workflow, status: "operational" },
+      { id: "Repository Explorer", label: "Infrastructure", hash: "infrastructure", group: "Infrastructure & Delivery", icon: GitBranch, status: "operational" },
+    ],
+  },
+  {
+    label: "Reliability & Operations",
+    items: [
+      { id: "Observability", label: "Monitoring", hash: "monitoring", group: "Reliability & Operations", icon: ChartNoAxesCombined, status: "operational" },
+      { id: "Incident Center", label: "Incidents", hash: "incidents", group: "Reliability & Operations", icon: ShieldAlert, status: "operational" },
+      { id: "Agent Studio", label: "Automation", hash: "automation", group: "Reliability & Operations", icon: GitFork, status: "operational" },
+    ],
+  },
 ];
 
+const settingsNavItem: NavItem = {
+  id: "Settings",
+  label: "Settings",
+  hash: "settings",
+  group: "System",
+  icon: Settings,
+  status: "operational",
+};
+
+const allNavItems: NavItem[] = [
+  ...navigationGroups.flatMap((g) => g.items),
+  settingsNavItem,
+];
+
+const legacyHashAliases: Record<string, string> = {
+  "cluster-explorer": "Cluster Explorer",
+  "ci-cd-pipelines": "CI/CD Pipelines",
+  "repository-explorer": "Repository Explorer",
+  observability: "Observability",
+  "incident-center": "Incident Center",
+  "agent-studio": "Agent Studio",
+};
+
+function resolvePageFromHash(): string {
+  if (typeof window === "undefined") return "Overview";
+  const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
+  if (!raw) return "Overview";
+  const direct = allNavItems.find((item) => item.hash === raw);
+  if (direct) return direct.id;
+  return legacyHashAliases[raw] ?? "Overview";
+}
+
+type ApiStatus = "checking" | "connected" | "disconnected";
+type ThemeMode = "dark" | "light";
+
+const THEME_STORAGE_KEY = "devops_intelligence_theme";
+const COPILOT_SESSIONS_KEY = "devops_intelligence_copilot_sessions_v1";
+
+function resolveInitialTheme(): ThemeMode {
+  if (typeof window === "undefined") return "dark";
+  try {
+    const attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+    if (
+      window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: light)").matches
+    ) {
+      return "light";
+    }
+  } catch {
+    // Fallback to dark theme when storage access is blocked.
+  }
+  return "dark";
+}
+
+function loadStoredSessions(): CopilotSession[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(COPILOT_SESSIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+
 function App() {
-  const [activePage, setActivePage] = useState("Overview");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
-  const [modelName, setModelName] = useState("Checking model...");
-
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [theme, setTheme] = useState<ThemeMode>(resolveInitialTheme);
+  const [activePage, setActivePage] = useState<string>(resolvePageFromHash);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window === "undefined" ? false : window.innerWidth <= 768,
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 768,
+  );
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function checkBackend() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/v1/ai/models`);
-
-        if (!response.ok) {
-          throw new Error("Backend unavailable");
-        }
-
-        const data = await response.json();
-
-        if (!cancelled) {
-          setApiStatus("connected");
-          setModelName(data.configured_model || "Ollama model");
-        }
-      } catch {
-        if (!cancelled) {
-          setApiStatus("disconnected");
-          setModelName("Unavailable");
-        }
-      }
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage permission failures.
     }
+  }, [theme]);
 
-    checkBackend();
-
-    return () => {
-      cancelled = true;
-    };
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isLoading]);
+    const handleResize = () => {
+      const mobile = window.innerWidth <= 768;
+      setIsMobile(mobile);
+    };
+    const handleHashChange = () => {
+      setActivePage(resolvePageFromHash());
+    };
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("hashchange", handleHashChange);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("hashchange", handleHashChange);
+    };
+  }, []);
 
-  async function sendMessage(messageText?: string) {
+  function navigateTo(pageId: string) {
+    setActivePage(pageId);
+    const target = allNavItems.find((item) => item.id === pageId);
+    if (target && typeof window !== "undefined") {
+      const nextHash = `#${target.hash}`;
+      if (window.location.hash !== nextHash) {
+        window.history.pushState(null, "", nextHash);
+      }
+    }
+    if (isMobile) {
+      setSidebarOpen(false);
+    }
+  }
+
+  const [sessions, setSessions] = useState<CopilotSession[]>(loadStoredSessions);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<CopilotMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null,
+  );
+  const [error, setError] = useState("");
+  const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const [modelName, setModelName] = useState("Checking");
+  const [availableModels, setAvailableModels] = useState<AiModelInfo[]>([]);
+  const [llmProvider, setLlmProvider] = useState("ollama");
+  const [modelSwitching, setModelSwitching] = useState(false);
+
+  const [clusterData, setClusterData] =
+    useState<ClusterStatusesResponse | null>(null);
+  const [selectedContext, setSelectedContext] = useState("");
+  const [clusterLoading, setClusterLoading] = useState(true);
+  const [clusterError, setClusterError] = useState("");
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const activeSessionRef = useRef<string | null>(null);
+  activeSessionRef.current = activeSessionId;
+
+  const refreshAiModels = useCallback(async () => {
+    try {
+      const data = await getAiModels();
+      const modelReady = data.configured_model_available !== false;
+      setApiStatus(modelReady ? "connected" : "disconnected");
+      setAvailableModels(data.models ?? []);
+      setLlmProvider(data.provider || "ollama");
+      setModelName(data.configured_model || "Configured model");
+    } catch {
+      setApiStatus("disconnected");
+      setAvailableModels([]);
+      setModelName("Unavailable");
+    }
+  }, []);
+
+  // Check the AI backend independently from the Kubernetes engine.
+  useEffect(() => {
+    refreshAiModels();
+  }, [refreshAiModels]);
+
+  async function handleModelSelect(nextModel: string) {
+    if (!nextModel || nextModel === modelName || modelSwitching) return;
+    setModelSwitching(true);
+    setError("");
+    try {
+      await switchAiModel(nextModel, true);
+      await refreshAiModels();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to switch AI model.",
+      );
+    } finally {
+      setModelSwitching(false);
+    }
+  }
+
+  // Fetch Kubernetes context and cluster summaries from the Go engine.
+  // Refresh every 30 seconds.
+  const loadClusters = useCallback(async () => {
+    try {
+      const data = await getClusterStatuses();
+
+      setClusterData(data);
+      setClusterError("");
+
+      setSelectedContext((current) => {
+        const stillExists = data.clusters.some(
+          (cluster) => cluster.context === current,
+        );
+
+        if (stillExists) return current;
+
+        return (
+          data.current_context ||
+          data.clusters[0]?.context ||
+          ""
+        );
+      });
+    } catch (err) {
+      setClusterError(
+        err instanceof Error
+          ? err.message
+          : "Unable to retrieve Kubernetes cluster data",
+      );
+    } finally {
+      setClusterLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadClusters();
+
+    const interval = window.setInterval(loadClusters, 30000);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [loadClusters]);
+
+  // Persist copilot session history locally in browser storage.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(
+        COPILOT_SESSIONS_KEY,
+        JSON.stringify(sessions.slice(0, 20)),
+      );
+    } catch {
+      // Ignore storage quota issues.
+    }
+  }, [sessions]);
+
+  useEffect(() => {
+    if (!activeSessionId || messages.length === 0) return;
+    const firstUserMsg = messages.find((m) => m.role === "user");
+    const rawTitle = firstUserMsg?.content.trim() || "Untitled investigation";
+    const title =
+      rawTitle.length > 64 ? `${rawTitle.slice(0, 61)}...` : rawTitle;
+    const nowIso = new Date().toISOString();
+
+    setSessions((prev) => {
+      const idx = prev.findIndex((s) => s.id === activeSessionId);
+      const nextSession: CopilotSession = {
+        id: activeSessionId,
+        title,
+        updatedAt: nowIso,
+        context: selectedContext || undefined,
+        messages,
+      };
+      if (idx === -1) {
+        return [nextSession, ...prev].slice(0, 20);
+      }
+      const next = [...prev];
+      next[idx] = nextSession;
+      return next;
+    });
+  }, [activeSessionId, messages, selectedContext]);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
+  async function sendMessage(
+    messageText?: string,
+    target?: {
+      namespace?: string;
+      podName?: string;
+      repoId?: string;
+      cicdProvider?: string;
+      cicdProject?: string;
+      pipelineId?: number;
+      observabilityService?: string;
+      traceId?: string;
+      incidentId?: string;
+      force?: boolean;
+      retryLast?: boolean;
+    },
+  ) {
     const content = (messageText ?? input).trim();
 
-    if (!content || isLoading) {
+    if (!content || (isLoading && !target?.force)) {
       return;
     }
 
-    const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content,
-    };
+    if (target?.force) {
+      streamAbortRef.current?.abort();
+    }
 
-    const updatedMessages = [...messages, userMessage];
+    let updatedMessages: CopilotMessage[];
+    let sessionId = target?.force ? null : activeSessionRef.current;
+
+    if (target?.retryLast && !target?.force) {
+      const lastUserIdx = [...messages]
+        .reverse()
+        .findIndex((m) => m.role === "user");
+      const resolvedIdx =
+        lastUserIdx === -1 ? -1 : messages.length - 1 - lastUserIdx;
+      updatedMessages =
+        resolvedIdx !== -1
+          ? messages.slice(0, resolvedIdx + 1)
+          : [
+              ...messages,
+              { id: crypto.randomUUID(), role: "user", content },
+            ];
+    } else {
+      const baseMessages = target?.force ? [] : messages;
+      const userMessage: CopilotMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        content,
+      };
+      updatedMessages = [...baseMessages, userMessage];
+    }
+
+    if (!sessionId) {
+      sessionId = crypto.randomUUID();
+      setActiveSessionId(sessionId);
+    }
+
+    const assistantId = crypto.randomUUID();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
 
     setMessages(updatedMessages);
-    setInput("");
+    if (!target?.retryLast) {
+      setInput("");
+    }
     setError("");
     setIsLoading(true);
+    setStreamingMessageId(assistantId);
+
+    let streamIntent: string | null = null;
+    let streamSources: AiSourceReference[] = [];
+    let streamSteps: string[] = [];
+
+    const upsertAssistantMessage = (
+      updater: (existing: CopilotMessage | undefined) => CopilotMessage,
+    ) => {
+      setMessages((current) => {
+        const existingIndex = current.findIndex(
+          (msg) => msg.id === assistantId,
+        );
+        if (existingIndex === -1) {
+          return [...current, updater(undefined)];
+        }
+        return current.map((msg) =>
+          msg.id === assistantId ? updater(msg) : msg,
+        );
+      });
+    };
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/v1/ai/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messages: updatedMessages.map(({ role, content }) => ({
-            role,
-            content,
-          })),
-        }),
-      });
+      await streamAiChat(
+        updatedMessages.map(({ role, content }) => ({
+          role,
+          content,
+        })),
+        {
+          signal: controller.signal,
+          kubernetesContext: selectedContext || undefined,
+          namespace: target?.namespace,
+          podName: target?.podName,
+          repoId: target?.repoId,
+          cicdProvider: target?.cicdProvider,
+          cicdProject: target?.cicdProject,
+          pipelineId: target?.pipelineId,
+          observabilityService: target?.observabilityService,
+          traceId: target?.traceId,
+          incidentId: target?.incidentId,
+          onMetadata: (metadata) => {
+            streamIntent = metadata.intent ?? null;
+            streamSources = metadata.sources ?? [];
+            streamSteps = metadata.investigation_steps ?? [];
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        throw new Error(
-          errorData?.detail || `Request failed with status ${response.status}`,
+            upsertAssistantMessage((existing) => ({
+              id: assistantId,
+              role: "assistant",
+              content: existing?.content ?? "",
+              thinking: existing?.thinking,
+              intent: streamIntent ?? existing?.intent,
+              sources: streamSources.length ? streamSources : existing?.sources,
+              investigationSteps: streamSteps.length
+                ? streamSteps
+                : existing?.investigationSteps,
+              model: existing?.model,
+            }));
+          },
+          onThinking: (chunk) => {
+            if (chunk.model) {
+              setModelName(chunk.model);
+            }
+            if (!chunk.delta) return;
+
+            upsertAssistantMessage((existing) => ({
+              id: assistantId,
+              role: "assistant",
+              content: existing?.content ?? "",
+              thinking: (existing?.thinking ?? "") + chunk.delta,
+              intent: existing?.intent ?? streamIntent,
+              sources: existing?.sources ?? streamSources,
+              investigationSteps:
+                existing?.investigationSteps ?? streamSteps,
+              model: existing?.model ?? (chunk.model || undefined),
+            }));
+          },
+          onChunk: (chunk) => {
+            if (chunk.model) {
+              setModelName(chunk.model);
+            }
+            if (!chunk.delta) return;
+
+            upsertAssistantMessage((existing) => ({
+              id: assistantId,
+              role: "assistant",
+              content: (existing?.content ?? "") + chunk.delta,
+              thinking: existing?.thinking,
+              intent: existing?.intent ?? streamIntent,
+              sources: existing?.sources ?? streamSources,
+              investigationSteps:
+                existing?.investigationSteps ?? streamSteps,
+              model: existing?.model ?? (chunk.model || undefined),
+            }));
+          },
+          onDone: (payload) => {
+            setApiStatus("connected");
+            if (payload.model) {
+              setModelName(payload.model);
+            }
+            setMessages((current) =>
+              current.map((msg) =>
+                msg.id === assistantId
+                  ? {
+                      ...msg,
+                      intent: payload.intent ?? msg.intent,
+                      sources: payload.sources ?? msg.sources,
+                      investigationSteps:
+                        payload.investigation_steps ?? msg.investigationSteps,
+                      model: payload.model || msg.model,
+                      stopped: false,
+                    }
+                  : msg,
+              ),
+            );
+          },
+        },
+      );
+
+      setApiStatus("connected");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setMessages((current) =>
+          current.map((msg) =>
+            msg.id === assistantId && (msg.content || msg.thinking)
+              ? { ...msg, stopped: true }
+              : msg,
+          ),
         );
+        return;
       }
 
-      const data = await response.json();
-
-      const assistantMessage: ChatMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: data.response,
-      };
-
-      setMessages((current) => [...current, assistantMessage]);
-      setApiStatus("connected");
-      setModelName(data.model || modelName);
-    } catch (err) {
       const message =
         err instanceof Error ? err.message : "Something went wrong.";
 
       setError(message);
       setApiStatus("disconnected");
     } finally {
-      setIsLoading(false);
-      textareaRef.current?.focus();
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+        setStreamingMessageId((current) =>
+          current === assistantId ? null : current,
+        );
+        setIsLoading(false);
+        textareaRef.current?.focus();
+      }
     }
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    sendMessage();
+  function handleInvestigatePod(pod: ClusterPod) {
+    navigateTo("AI Assistant");
+    const contextLabel = selectedContext || "the active cluster";
+    sendMessage(
+      `Investigate pod ${pod.namespace}/${pod.name} in ${contextLabel}.`,
+      {
+        namespace: pod.namespace,
+        podName: pod.name,
+        force: true,
+      },
+    );
+  }
+
+  function handleAskRepoQuestion({
+    repoId,
+    question,
+  }: {
+    repoId?: string;
+    question: string;
+  }) {
+    navigateTo("AI Assistant");
+    sendMessage(question, {
+      repoId,
+      force: true,
+    });
+  }
+
+  function handleAnalyzePipeline({
+    provider,
+    project,
+    pipelineId,
+    question,
+  }: {
+    provider: string;
+    project: string;
+    pipelineId: number;
+    question: string;
+  }) {
+    navigateTo("AI Assistant");
+    sendMessage(question, {
+      cicdProvider: provider,
+      cicdProject: project,
+      pipelineId,
+      force: true,
+    });
+  }
+
+  function handleInvestigateObservability({
+    namespace,
+    service,
+    traceId,
+    question,
+  }: {
+    namespace?: string;
+    service?: string;
+    traceId?: string;
+    question: string;
+  }) {
+    navigateTo("AI Assistant");
+    sendMessage(question, {
+      namespace,
+      observabilityService: service,
+      traceId,
+      force: true,
+    });
+  }
+
+  function handleInvestigateIncident({
+    incidentId,
+    namespace,
+    service,
+    question,
+  }: {
+    incidentId: string;
+    namespace?: string;
+    service?: string;
+    question: string;
+  }) {
+    navigateTo("AI Assistant");
+    sendMessage(question, {
+      incidentId,
+      namespace,
+      observabilityService: service,
+      force: true,
+    });
+  }
+
+  function stopStreaming() {
+    streamAbortRef.current?.abort();
+    setIsLoading(false);
+    setStreamingMessageId(null);
   }
 
   function startNewChat() {
+    stopStreaming();
+    setActiveSessionId(null);
     setMessages([]);
     setInput("");
     setError("");
     textareaRef.current?.focus();
   }
 
+  function handleRetryLast() {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    if (!lastUser) return;
+    sendMessage(lastUser.content, { retryLast: true });
+  }
+
+  function handleSelectSession(sessionId: string) {
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    stopStreaming();
+    setActiveSessionId(target.id);
+    setMessages(target.messages);
+    setInput("");
+    setError("");
+  }
+
+  function handleDeleteSession(sessionId: string) {
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(null);
+      setMessages([]);
+      setError("");
+    }
+  }
+
+  function handleClearSessions() {
+    stopStreaming();
+    setSessions([]);
+    setActiveSessionId(null);
+    setMessages([]);
+    setError("");
+  }
+
+  const backendStatus =
+    apiStatus === "connected"
+      ? "Ready"
+      : apiStatus === "checking"
+        ? "Checking"
+        : "Unreachable";
+
+  const selectedCluster = clusterData?.clusters.find(
+    (cluster) => cluster.context === selectedContext,
+  );
+
+  const clusterStatusLabel = selectedCluster
+    ? getClusterStatusLabel(selectedCluster)
+    : clusterLoading
+      ? "Loading"
+      : "Unavailable";
+
+  const clusterComponentStatus = selectedCluster
+    ? selectedCluster.connected
+      ? "Ready"
+      : "Unreachable"
+    : clusterLoading
+      ? "Checking"
+      : "Unreachable";
+
+  const currentNav =
+    allNavItems.find((item) => item.id === activePage) ?? allNavItems[0];
+
   return (
-    <div className="app-container">
-      <aside className={`sidebar ${sidebarOpen ? "" : "collapsed"}`}>
+    <div className="app">
+      {isMobile && sidebarOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`sidebar ${sidebarOpen ? "is-open" : "is-collapsed"}`}
+        aria-label="Primary navigation"
+      >
         <div className="brand">
-          <div className="brand-icon">
-            <Zap size={22} />
-          </div>
-          {sidebarOpen && (
-            <div>
+          <span className="mark" aria-hidden="true" />
+          {(sidebarOpen || isMobile) && (
+            <div className="brand-name">
               <h2>DevOps Intelligence</h2>
-              <span>AI ENGINEERING PLATFORM</span>
             </div>
           )}
         </div>
 
-        <div className="nav-label">WORKSPACE</div>
+        <nav className="sidebar-nav">
+          {navigationGroups.map((group, groupIndex) => (
+            <div key={group.label} className="nav-group">
+              {(sidebarOpen || isMobile) ? (
+                <div
+                  className={`nav-label ${groupIndex === 0 ? "is-first" : ""}`}
+                >
+                  {group.label}
+                </div>
+              ) : (
+                groupIndex > 0 && <div className="nav-divider" aria-hidden="true" />
+              )}
 
-        <nav>
-          {navigation.map(({ name, icon: Icon }) => (
-            <button
-              key={name}
-              className={`nav-item ${activePage === name ? "active" : ""}`}
-              onClick={() => setActivePage(name)}
-              title={name}
-            >
-              <Icon size={19} />
-              {sidebarOpen && <span>{name}</span>}
-            </button>
+              <div className="nav-group-items">
+                {group.items.map(({ id, label, icon: Icon }) => {
+                  const isActive = activePage === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`nav-item ${isActive ? "active" : ""}`}
+                      onClick={() => navigateTo(id)}
+                      title={label}
+                      aria-current={isActive ? "page" : undefined}
+                    >
+                      <Icon {...iconProps} />
+                      {(sidebarOpen || isMobile) && <span>{label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ))}
         </nav>
 
         <div className="sidebar-bottom">
-          <button className="nav-item">
-            <Settings size={19} />
-            {sidebarOpen && <span>Settings</span>}
+          <button
+            type="button"
+            className={`nav-item ${activePage === "Settings" ? "active" : ""}`}
+            onClick={() => navigateTo("Settings")}
+            title="Settings"
+            aria-current={activePage === "Settings" ? "page" : undefined}
+          >
+            <Settings {...iconProps} />
+            {(sidebarOpen || isMobile) && <span>Settings</span>}
           </button>
 
           <div className="profile">
             <div className="avatar">DI</div>
-            {sidebarOpen && (
-              <div>
+            {(sidebarOpen || isMobile) && (
+              <div className="profile-text">
                 <strong>DevOps Engineer</strong>
-                <span>Local Workspace</span>
+                <span>Local workspace</span>
               </div>
             )}
           </div>
         </div>
       </aside>
 
-      <main className="main-content">
+      <div className="workspace">
         <header className="topbar">
           <div className="top-left">
             <button
+              type="button"
               className="icon-button"
               onClick={() => setSidebarOpen(!sidebarOpen)}
-              aria-label="Toggle sidebar"
+              aria-label="Toggle navigation sidebar"
+              aria-expanded={sidebarOpen}
             >
-              <Menu size={20} />
+              <Menu {...iconProps} />
             </button>
-            <span>Workspace / {activePage}</span>
+
+            <div className="topbar-breadcrumb" aria-label="Breadcrumb">
+              <span className="breadcrumb-group">{currentNav.group}</span>
+              <span className="breadcrumb-sep" aria-hidden="true">/</span>
+              <span className="breadcrumb-page">{currentNav.label}</span>
+            </div>
           </div>
 
-          <div className="top-right">
-            <div className="connection">
-              <span
-                className={`status-dot ${
+          <div className="connection">
+            {clusterData && clusterData.clusters.length > 0 && (
+              <div className="cluster-selector">
+                <label htmlFor="cluster-context">Kubernetes</label>
+                <select
+                  id="cluster-context"
+                  value={selectedContext}
+                  onChange={(event) => setSelectedContext(event.target.value)}
+                  aria-label="Select Kubernetes context"
+                >
+                  {clusterData.clusters.map((cluster) => (
+                    <option key={cluster.context} value={cluster.context}>
+                      {cluster.context}
+                    </option>
+                  ))}
+                </select>
+                <StatusDot
+                  tone={selectedCluster?.connected ? "ok" : "bad"}
+                  label={clusterStatusLabel}
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="topbar-status-pill theme-toggle-btn"
+              onClick={toggleTheme}
+              aria-label={
+                theme === "dark"
+                  ? "Switch to light theme"
+                  : "Switch to dark theme"
+              }
+              title={
+                theme === "dark"
+                  ? "Switch to light mode"
+                  : "Switch to dark mode"
+              }
+            >
+              {theme === "dark" ? <Sun {...iconProps} /> : <Moon {...iconProps} />}
+              <span className="theme-toggle-label">
+                {theme === "dark" ? "Light" : "Dark"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="topbar-status-pill"
+              onClick={() => navigateTo("Settings")}
+              title="Open runtime settings"
+            >
+              <StatusDot
+                tone={
                   apiStatus === "connected"
-                    ? "status-connected"
-                    : apiStatus === "disconnected"
-                      ? "status-disconnected"
-                      : ""
-                }`}
+                    ? "ok"
+                    : apiStatus === "checking"
+                      ? "warn"
+                      : "bad"
+                }
               />
-              {apiStatus === "connected"
-                ? "AI Connected"
-                : apiStatus === "checking"
-                  ? "Connecting..."
-                  : "AI Disconnected"}
-            </div>
-            <div className="avatar">DI</div>
+              <span>
+                {apiStatus === "connected"
+                  ? "AI ready"
+                  : apiStatus === "checking"
+                    ? "Checking AI"
+                    : "AI offline"}
+              </span>
+              {apiStatus === "connected" && modelName !== "Checking" && (
+                <span className="meta topbar-model-tag">{modelName}</span>
+              )}
+            </button>
           </div>
         </header>
 
-        <div className="page-content">
+        <div
+          className={`page ${activePage === "AI Assistant" ? "page-chat" : ""}`}
+        >
           {activePage === "Overview" ? (
             <>
-              <div className="page-heading">
+              <div className="page-head">
                 <div>
-                  <h1>Infrastructure Overview</h1>
+                  <h1>Overview</h1>
                   <p>
-                    Your AI-powered DevOps command center. Monitor and
-                    understand your infrastructure.
+                    {selectedCluster
+                      ? selectedCluster.connected
+                        ? `Live infrastructure summary for ${selectedCluster.context}`
+                        : `Context ${selectedCluster.context} is unreachable`
+                      : clusterLoading
+                        ? "Discovering Kubernetes contexts"
+                        : "No Kubernetes context configured"}
                   </p>
                 </div>
 
-                <div className="environment-tag">
-                  <span className="status-dot" />
-                  LOCAL DEVELOPMENT
-                </div>
-              </div>
-
-              <section className="stats-grid">
-                <StatCard
-                  icon={<Server />}
-                  label="Kubernetes Clusters"
-                  value="--"
-                  detail="Not connected"
-                />
-                <StatCard
-                  icon={<Boxes />}
-                  label="Running Pods"
-                  value="--"
-                  detail="Awaiting cluster connection"
-                />
-                <StatCard
-                  icon={<Activity />}
-                  label="Active Incidents"
-                  value="--"
-                  detail="Monitoring not connected"
-                />
-                <StatCard
-                  icon={<GitBranch />}
-                  label="Pipelines"
-                  value="--"
-                  detail="GitLab not connected"
-                />
-              </section>
-
-              <section className="dashboard-grid">
-                <div className="panel welcome-panel">
-                  <div className="panel-heading">
-                    <div className="panel-icon">
-                      <Bot />
-                    </div>
-                    <span className="panel-tag">AI POWERED</span>
-                  </div>
-
-                  <h2>Meet your DevOps AI Assistant</h2>
-                  <p>
-                    Ask questions about Kubernetes, Terraform, Helm, CI/CD
-                    pipelines and application health. Your AI assistant will
-                    investigate and explain.
-                  </p>
-
-                  <button
-                    className="primary-button"
-                    onClick={() => setActivePage("AI Assistant")}
+                <div className="page-head-actions">
+                  <StatusBadge
+                    tone={
+                      selectedCluster?.connected
+                        ? selectedCluster.status === "healthy"
+                          ? "ok"
+                          : "warn"
+                        : selectedCluster
+                          ? "bad"
+                          : "neutral"
+                    }
+                    dot
                   >
-                    <MessageSquare size={17} />
+                    {selectedCluster
+                      ? getClusterStatusLabel(selectedCluster)
+                      : "Not connected"}
+                  </StatusBadge>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => navigateTo("Cluster Explorer")}
+                  >
+                    Kubernetes Explorer
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => navigateTo("AI Assistant")}
+                  >
                     Open AI Assistant
                   </button>
                 </div>
+              </div>
 
-                <div className="panel services-panel">
-                  <h3>Platform Components</h3>
+              {clusterError && (
+                <StateNotice
+                  variant="error"
+                  action={
+                    <button
+                      type="button"
+                      className="table-action"
+                      onClick={loadClusters}
+                    >
+                      Retry
+                    </button>
+                  }
+                >
+                  Kubernetes API: {clusterError}
+                </StateNotice>
+              )}
+
+              {selectedCluster && !selectedCluster.connected && !clusterError && (
+                <StateNotice
+                  variant="warn"
+                  action={
+                    <button
+                      type="button"
+                      className="table-action"
+                      onClick={loadClusters}
+                    >
+                      Retry connection
+                    </button>
+                  }
+                >
+                  Cluster {selectedCluster.context} ({selectedCluster.server}) is
+                  not reachable
+                  {selectedCluster.error ? ` — ${selectedCluster.error}` : ""}
+                </StateNotice>
+              )}
+
+              <section className="stats">
+                <MetricCard
+                  label="Kubernetes clusters"
+                  value={clusterData ? clusterData.clusters.length : "--"}
+                  meta={
+                    clusterLoading
+                      ? "Loading contexts"
+                      : `${clusterData?.clusters.filter((c) => c.connected).length ?? 0} connected`
+                  }
+                />
+
+                <MetricCard
+                  label="Running pods"
+                  value={
+                    selectedCluster?.connected
+                      ? selectedCluster.running_pods.toLocaleString()
+                      : "--"
+                  }
+                  meta={
+                    selectedCluster?.connected
+                      ? `${selectedCluster.pod_count.toLocaleString()} total pods`
+                      : selectedCluster
+                        ? "Connection required"
+                        : "No cluster selected"
+                  }
+                />
+
+                <MetricCard
+                  label="Unhealthy pods"
+                  value={
+                    selectedCluster?.connected
+                      ? selectedCluster.unhealthy_pods.toLocaleString()
+                      : "--"
+                  }
+                  meta={
+                    selectedCluster?.connected
+                      ? `${selectedCluster.pending_pods.toLocaleString()} pending · ${selectedCluster.failed_pods.toLocaleString()} failed`
+                      : selectedCluster
+                        ? "Connection required"
+                        : "Cluster data unavailable"
+                  }
+                  tone={
+                    selectedCluster?.connected
+                      ? selectedCluster.unhealthy_pods > 0
+                        ? "bad"
+                        : "neutral"
+                      : selectedCluster
+                        ? "warn"
+                        : "neutral"
+                  }
+                />
+
+                <MetricCard
+                  label="Container restarts"
+                  value={
+                    selectedCluster?.connected
+                      ? selectedCluster.restart_count.toLocaleString()
+                      : "--"
+                  }
+                  meta={
+                    selectedCluster?.connected
+                      ? "Across selected cluster"
+                      : "Connection required"
+                  }
+                  tone={
+                    selectedCluster?.connected &&
+                    selectedCluster.restart_count > 5
+                      ? "warn"
+                      : "neutral"
+                  }
+                />
+              </section>
+
+              <div className="overview-panels-grid">
+                {selectedCluster && (
+                  <section className="panel">
+                    <h2>Selected cluster</h2>
+
+                    <Service
+                      name={selectedCluster.context}
+                      technology={
+                        selectedCluster.connected
+                          ? `Kubernetes ${selectedCluster.kubernetes_version || "Version unavailable"} · ${selectedCluster.platform || "Platform unavailable"}`
+                          : `${selectedCluster.server || "Endpoint unavailable"} · Connection required`
+                      }
+                      status={clusterStatusLabel}
+                    />
+
+                    <Service
+                      name="Nodes"
+                      technology={
+                        selectedCluster.connected
+                          ? `${selectedCluster.ready_nodes} of ${selectedCluster.node_count} nodes ready`
+                          : "Cluster connection required"
+                      }
+                      status={
+                        !selectedCluster.connected
+                          ? "Unreachable"
+                          : selectedCluster.ready_nodes ===
+                              selectedCluster.node_count
+                            ? "Ready"
+                            : "Degraded"
+                      }
+                    />
+
+                    <Service
+                      name="Namespaces"
+                      technology={
+                        selectedCluster.connected
+                          ? `${selectedCluster.namespace_count} namespaces discovered`
+                          : "Cluster connection required"
+                      }
+                      status={selectedCluster.connected ? "Ready" : "Unreachable"}
+                    />
+                  </section>
+                )}
+
+                <section className="panel">
+                  <h2>Platform runtime</h2>
                   <Service
-                    name="Frontend"
-                    technology="React + TypeScript"
-                    status="READY"
+                    name="Frontend Workspace"
+                    technology="React + TypeScript (Vite)"
+                    status="Ready"
                   />
                   <Service
-                    name="AI Backend"
-                    technology="Python + FastAPI"
-                    status="READY"
+                    name="AI Orchestration Backend"
+                    technology="Python + FastAPI + LangGraph + ChromaDB"
+                    status={backendStatus}
                   />
                   <Service
                     name="DevOps Engine"
-                    technology="Golang"
-                    status="PLANNED"
+                    technology="Go REST API (Kubernetes, CI/CD, Telemetry)"
+                    status={
+                      clusterData
+                        ? "Ready"
+                        : clusterLoading
+                          ? "Checking"
+                          : "Unreachable"
+                    }
                   />
                   <Service
                     name="LLM Runtime"
-                    technology="Ollama"
-                    status="READY"
+                    technology={`${llmProvider === "llamacpp" ? "llama.cpp" : "Ollama"} (${modelName})`}
+                    status={backendStatus}
                   />
                   <Service
-                    name="Infrastructure"
-                    technology="Minikube"
-                    status="PLANNED"
+                    name="Kubernetes Target"
+                    technology={selectedContext || "No context selected"}
+                    status={clusterComponentStatus}
                   />
-                </div>
-              </section>
+                </section>
+              </div>
 
-              <section className="panel activity-panel">
-                <div className="section-heading">
-                  <h3>Development Roadmap</h3>
-                  <span>PROJECT PROGRESS</span>
+              <section className="panel table-panel overview-modules-panel">
+                <div className="panel-subhead">
+                  <h2>Workspace capabilities</h2>
                 </div>
-
-                {[
-                  ["Frontend Dashboard", "In progress"],
-                  ["AI Agent Backend", "Completed"],
-                  ["Go DevOps Engine", "Pending"],
-                  ["Kubernetes Integration", "Pending"],
-                  ["Observability Integration", "Pending"],
-                ].map(([name, status], index) => (
-                  <div className="roadmap-row" key={name}>
-                    <div className="roadmap-number">{index + 1}</div>
-                    <strong>{name}</strong>
-                    <span
-                      className={
-                        status === "Completed"
-                          ? "completed-status"
-                          : index === 0
-                            ? "progress-status"
-                            : "pending-status"
-                      }
-                    >
-                      {status}
-                    </span>
-                  </div>
-                ))}
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Section</th>
+                        <th>Implemented Scope</th>
+                        <th>State</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        {
+                          id: "Cluster Explorer",
+                          title: "Kubernetes",
+                          scope: "Nodes, namespaces, pods, workloads, events, logs, resources, and service topology",
+                          operational: true,
+                        },
+                        {
+                          id: "CI/CD Pipelines",
+                          title: "Deployments",
+                          scope: "GitLab & GitHub Actions pipelines, failed jobs, log inspection, K8s correlation",
+                          operational: true,
+                        },
+                        {
+                          id: "Repository Explorer",
+                          title: "Infrastructure (IaC & Repos)",
+                          scope: "Terraform, Helm, K8s manifests, Dockerfile ChromaDB RAG & source citations",
+                          operational: true,
+                        },
+                        {
+                          id: "Observability",
+                          title: "Monitoring",
+                          scope: "Prometheus PromQL, Loki LogQL, Grafana dashboards, OpenTelemetry traces, service health",
+                          operational: true,
+                        },
+                        {
+                          id: "Incident Center",
+                          title: "Incidents",
+                          scope: "Multi-signal failure grouping, SQLite timelines, hypotheses, status workflow",
+                          operational: true,
+                        },
+                        {
+                          id: "Agent Studio",
+                          title: "Automation & Governance",
+                          scope: "Multi-step LangGraph workflows, dependency map, history compare, gated remediations, audit",
+                          operational: true,
+                        },
+                        {
+                          id: "Settings",
+                          title: "Multi-Cloud Live Accounts & SSO",
+                          scope: "Direct AWS/Azure SDK discovery and OIDC login",
+                          operational: false,
+                        },
+                      ].map((row) => (
+                        <tr key={row.title}>
+                          <td>{row.title}</td>
+                          <td className="meta">{row.scope}</td>
+                          <td>
+                            <StatusBadge
+                              tone={row.operational ? "ok" : "neutral"}
+                              dot={row.operational}
+                            >
+                              {row.operational ? "Operational" : "Planned"}
+                            </StatusBadge>
+                          </td>
+                          <td>
+                            {row.operational && (
+                              <button
+                                type="button"
+                                className="table-action"
+                                onClick={() => navigateTo(row.id)}
+                              >
+                                Open
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
             </>
           ) : activePage === "AI Assistant" ? (
-            <section className="chat-workspace">
-              <div className="chat-header">
-                <div>
-                  <div className="chat-title">
-                    <div className="chat-title-icon">
-                      <Bot size={21} />
-                    </div>
-                    <div>
-                      <h1>AI Assistant</h1>
-                      <p>Your local DevOps and SRE engineering assistant</p>
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  className="new-chat-button"
-                  onClick={startNewChat}
-                  disabled={isLoading}
-                >
-                  <Plus size={16} />
-                  New Chat
-                </button>
-              </div>
-
-              <div className="model-bar">
-                <div className="model-info">
-                  <Sparkles size={15} />
-                  <span>{modelName}</span>
-                </div>
-                <span
-                  className={`model-status ${
-                    apiStatus === "connected"
-                      ? "model-online"
-                      : apiStatus === "disconnected"
-                        ? "model-offline"
-                        : ""
-                  }`}
-                >
-                  <span className="status-dot" />
-                  {apiStatus === "connected"
-                    ? "CONNECTED"
-                    : apiStatus === "checking"
-                      ? "CHECKING"
-                      : "DISCONNECTED"}
-                </span>
-              </div>
-
-              <div className="chat-messages">
-                {messages.length === 0 ? (
-                  <div className="chat-empty-state">
-                    <div className="empty-state-icon">
-                      <Bot size={30} />
-                    </div>
-                    <h2>How can I help with your infrastructure?</h2>
-                    <p>
-                      Ask a DevOps question or investigate an issue. I'll
-                      provide technical explanations and practical
-                      troubleshooting steps.
-                    </p>
-
-                    <div className="suggestion-grid">
-                      {suggestedQuestions.map((question) => (
-                        <button
-                          className="suggestion-card"
-                          key={question}
-                          onClick={() => sendMessage(question)}
-                          disabled={isLoading}
-                        >
-                          <span>{question}</span>
-                          <Send size={14} />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="message-list">
-                    {messages.map((message) => (
-                      <div
-                        className={`message-row ${message.role}`}
-                        key={message.id}
-                      >
-                        <div className="message-avatar">
-                          {message.role === "assistant" ? (
-                            <Bot size={17} />
-                          ) : (
-                            <User size={17} />
-                          )}
-                        </div>
-
-                        <div className="message-content">
-                          <div className="message-author">
-                            {message.role === "assistant"
-                              ? "DevOps Intelligence"
-                              : "You"}
-                          </div>
-
-                          <div className="markdown-content">
-                            {message.role === "assistant" ? (
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                {message.content}
-                              </ReactMarkdown>
-                            ) : (
-                              <p>{message.content}</p>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-
-                    {isLoading && (
-                      <div className="message-row assistant">
-                        <div className="message-avatar">
-                          <Bot size={17} />
-                        </div>
-                        <div className="message-content">
-                          <div className="message-author">
-                            DevOps Intelligence
-                          </div>
-                          <div className="thinking-indicator">
-                            <LoaderCircle size={16} className="spin" />
-                            Generating response with {modelName}...
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div ref={messagesEndRef} />
-                  </div>
-                )}
-              </div>
-
-              {error && (
-                <div className="chat-error">
-                  <AlertCircle size={17} />
-                  <span>{error}</span>
-                  <button onClick={() => setError("")}>Dismiss</button>
-                </div>
-              )}
-
-              <form className="chat-composer" onSubmit={handleSubmit}>
-                <textarea
-                  ref={textareaRef}
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      if (!isLoading) sendMessage();
-                    }
-                  }}
-                  placeholder="Ask anything about Kubernetes, AWS, Terraform, CI/CD..."
-                  rows={2}
-                  disabled={isLoading}
-                />
-
-                <div className="composer-footer">
-                  <span>
-                    <span className="read-only-indicator" />
-                    Read-only AI assistant · Shift + Enter for new line
-                  </span>
-
-                  <button
-                    type="submit"
-                    className="send-button"
-                    disabled={!input.trim() || isLoading}
-                    aria-label="Send message"
-                  >
-                    {isLoading ? (
-                      <LoaderCircle size={17} className="spin" />
-                    ) : (
-                      <Send size={17} />
-                    )}
-                    Send
-                  </button>
-                </div>
-              </form>
-
-              <div className="chat-disclaimer">
-                AI responses may contain errors. Infrastructure data is not
-                connected yet; verify recommendations before using them.
-              </div>
-            </section>
+            <AiAssistant
+              messages={messages}
+              input={input}
+              onInputChange={setInput}
+              isLoading={isLoading}
+              streamingMessageId={streamingMessageId}
+              error={error}
+              onClearError={() => setError("")}
+              onRetryLast={handleRetryLast}
+              onSendMessage={(text) => sendMessage(text)}
+              onStopStreaming={stopStreaming}
+              onStartNewChat={startNewChat}
+              apiStatus={apiStatus}
+              llmProvider={llmProvider}
+              modelName={modelName}
+              availableModels={availableModels}
+              modelSwitching={modelSwitching}
+              onModelSelect={handleModelSelect}
+              onRefreshModels={refreshAiModels}
+              selectedContext={selectedContext}
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              onSelectSession={handleSelectSession}
+              onDeleteSession={handleDeleteSession}
+              onClearSessions={handleClearSessions}
+              textareaRef={textareaRef}
+            />
+          ) : activePage === "Cluster Explorer" ? (
+            <ClusterExplorer
+              selectedContext={selectedContext}
+              selectedCluster={selectedCluster}
+              clusterLoading={clusterLoading}
+              onRefreshClusters={loadClusters}
+              onInvestigatePod={handleInvestigatePod}
+            />
+          ) : activePage === "Repository Explorer" ? (
+            <RepositoryExplorer onAskRepoQuestion={handleAskRepoQuestion} />
+          ) : activePage === "CI/CD Pipelines" ? (
+            <CicdPipelines
+              selectedContext={selectedContext}
+              onAnalyzePipeline={handleAnalyzePipeline}
+            />
+          ) : activePage === "Observability" ? (
+            <ObservabilityHub
+              selectedContext={selectedContext}
+              onInvestigateObservability={handleInvestigateObservability}
+            />
+          ) : activePage === "Incident Center" ? (
+            <IncidentCenter
+              selectedContext={selectedContext}
+              onInvestigateIncident={handleInvestigateIncident}
+            />
+          ) : activePage === "Agent Studio" ? (
+            <AgentStudio selectedContext={selectedContext} />
           ) : (
-            <div className="page-heading">
-              <div>
-                <h1>{activePage}</h1>
-                <p>
-                  This module will be implemented and connected to the backend
-                  during our development phases.
-                </p>
-              </div>
-            </div>
+            <SettingsView
+              clusterData={clusterData}
+              selectedContext={selectedContext}
+              onModelChanged={refreshAiModels}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+            />
           )}
         </div>
-      </main>
+      </div>
     </div>
   );
 }
 
-function StatCard({
-  icon,
-  label,
-  value,
-  detail,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  detail: string;
-}) {
-  return (
-    <div className="stat-card">
-      <div className="stat-icon">{icon}</div>
-      <span>{label}</span>
-      <h2>{value}</h2>
-      <p>{detail}</p>
-    </div>
-  );
+function getClusterStatusLabel(cluster: ClusterStatus): string {
+  if (!cluster.connected) return "Unreachable";
+  if (cluster.status === "degraded") return "Degraded";
+  if (cluster.status === "healthy") return "Healthy";
+  return cluster.status;
 }
 
 function Service({
@@ -620,28 +1318,40 @@ function Service({
 }: {
   name: string;
   technology: string;
-  status: "READY" | "PLANNED";
+  status: string;
 }) {
   return (
     <div className="service-row">
-      <div
-        className={`service-indicator ${
-          status === "READY" ? "service-ready" : ""
-        }`}
-      />
       <div>
         <strong>{name}</strong>
         <span>{technology}</span>
       </div>
-      <span
-        className={`configured-tag ${
-          status === "READY" ? "configured-ready" : ""
-        }`}
-      >
-        {status}
-      </span>
+      <span className={`status-text ${statusClass(status)}`}>{status}</span>
     </div>
   );
+}
+
+function statusClass(status: string) {
+  if (
+    status === "In progress" ||
+    status === "Checking" ||
+    status === "Loading"
+  ) {
+    return "status-progress";
+  }
+
+  if (
+    status === "Unreachable" ||
+    status === "Degraded"
+  ) {
+    return "status-bad";
+  }
+
+  if (status === "Pending") {
+    return "status-pending";
+  }
+
+  return "";
 }
 
 export default App;

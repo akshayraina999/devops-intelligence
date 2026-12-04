@@ -1,0 +1,81 @@
+services:
+  devops-engine:
+    build:
+      context: ../../devops-engine
+      dockerfile: Dockerfile
+    environment:
+      DEVOPS_BIND_ADDR: "0.0.0.0:8080"
+      DEVOPS_API_TOKEN: "${DEVOPS_API_TOKEN:-}"
+      DEVOPS_RATE_LIMIT_RPM: "${DEVOPS_RATE_LIMIT_RPM:-300}"
+      KUBECONFIG: "/home/devops/.kube/config"
+      GITLAB_BASE_URL: "${GITLAB_BASE_URL:-https://gitlab.com}"
+      GITLAB_TOKEN: "${GITLAB_TOKEN:-}"
+      GITLAB_PROJECT: "${GITLAB_PROJECT:-}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITHUB_REPO: "${GITHUB_REPO:-}"
+      PROMETHEUS_URL: "${PROMETHEUS_URL:-}"
+      PROMETHEUS_TOKEN: "${PROMETHEUS_TOKEN:-}"
+      LOKI_URL: "${LOKI_URL:-}"
+      LOKI_TOKEN: "${LOKI_TOKEN:-}"
+      GRAFANA_URL: "${GRAFANA_URL:-}"
+      GRAFANA_TOKEN: "${GRAFANA_TOKEN:-}"
+      OTEL_URL: "${OTEL_URL:-}"
+      OTEL_TOKEN: "${OTEL_TOKEN:-}"
+    volumes:
+      - ${HOST_KUBECONFIG:-~/.kube}:/home/devops/.kube:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  ai-agent:
+    build:
+      context: ../../ai-agent
+      dockerfile: Dockerfile
+    environment:
+      LLM_PROVIDER: "${LLM_PROVIDER:-ollama}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen3:4b}"
+      DEVOPS_ENGINE_URL: "http://devops-engine:8080"
+      DEVOPS_ENGINE_API_TOKEN: "${DEVOPS_API_TOKEN:-}"
+      CHROMA_PERSIST_DIR: "/app/.chroma"
+      INCIDENTS_DB_PATH: "/app/.data/incidents.db"
+      ADVANCED_DB_PATH: "/app/.data/governance.db"
+      AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+      AUTH_TOKENS: "${AUTH_TOKENS:-}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-120}"
+      REMEDIATION_EXECUTION_ENABLED: "${REMEDIATION_EXECUTION_ENABLED:-false}"
+      FRONTEND_ORIGIN: "${FRONTEND_ORIGIN:-http://localhost:5175,http://localhost:8081}"
+    volumes:
+      - ai_agent_data:/app/.data
+      - ai_agent_chroma:/app/.chroma
+    depends_on:
+      devops-engine:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+    depends_on:
+      - ai-agent
+      - devops-engine
+    ports:
+      - "5175:8081"
+    restart: unless-stopped
+
+volumes:
+  ai_agent_data:
+  ai_agent_chroma:

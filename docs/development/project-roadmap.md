@@ -1,8 +1,9 @@
 # DevOps Intelligence — Project Roadmap
 
 **Document Type:** Development Roadmap  
-**Version:** 1.0  
-**Status:** Active  
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Phases 1–3, 5–8, 10 Implemented & Unit/Build Verified · Phases 4, 9, 11 Partial  
 **Approach:** Incremental implementation with milestone-based validation
 
 ---
@@ -24,42 +25,42 @@ The development strategy prioritizes:
 
 ## 2. Development Phases
 
-<escape>### Phase 1 — Project Foundation</escape>
+### Phase 1 — Project Foundation ✅
 
 **Goal:** Establish the project structure and development environment.
 
 Tasks:
-- [x] Create the project directory structure.
-- [x] Initialize the React frontend.
-- [x] Initialize the Python backend.
-- [x] Initialize the Go DevOps Engine.
-- [x] Configure the local development environment.
-- [x] Install and test Ollama.
-- [x] Install the initial qwen3:8b model.
-- [ ] Establish initial Git repository and commit conventions.
-- [ ] Complete project documentation.
+- ✅ Create the project directory structure.
+- ✅ Initialize the React frontend.
+- ✅ Initialize the Python backend.
+- ✅ Initialize the Go DevOps Engine.
+- ✅ Configure the local development environment (`Makefile`, `scripts/devctl.sh`, root `.env.example`).
+- ✅ Install and test Ollama (plus `llama.cpp` provider support).
+- ✅ Configure local model support (`qwen3:4b` default, live `.env` model switching for `qwen3:8b` and local models).
+- ✅ Establish initial Git repository, `.gitignore`, and CI workflow (`.github/workflows/ci.yml`).
+- ✅ Complete project documentation (`README.md`, `docs/`, `implementation-status.md`, `feature-testing-checklist.md`).
 
 Completion criteria:
 - All application components have a defined structure.
 - Development services can run independently.
 - Project requirements and architecture are documented.
 
-### Phase 2 — AI Backend and Local LLM
+### Phase 2 — AI Backend and Local LLM ✅
 
 **Goal:** Build the initial AI communication layer.
 
 Tasks:
-- [x] Implement FastAPI application.
-- [x] Implement health endpoint.
-- [x] Implement Ollama connectivity.
-- [x] Implement model discovery.
-- [x] Implement AI chat endpoint.
-- [x] Configure frontend CORS.
-- [x] Validate real model responses.
-- [ ] Improve structured AI response schemas.
-- [ ] Add request and response validation tests.
-- [ ] Add controlled timeout and error handling.
-- [ ] Introduce LangGraph orchestration.
+- ✅ Implement FastAPI application (`Python 3.12` `.venv`).
+- ✅ Implement health endpoint (`/api/v1/ai/health`).
+- ✅ Implement Ollama connectivity (and OpenAI-compatible `llama.cpp` provider).
+- ✅ Implement model discovery (`/api/v1/ai/models` + `/api/v1/ai/model`).
+- ✅ Implement AI chat endpoint (`/api/v1/ai/chat` + SSE `/api/v1/ai/chat/stream`).
+- ✅ Configure frontend CORS.
+- ✅ Validate real model responses.
+- ✅ Improve structured AI response schemas.
+- ✅ Add request and response validation tests (`test_ai_api.py`, `test_langgraph_workflow.py`, `test_security.py`).
+- ✅ Add controlled timeout and error handling.
+- ✅ Introduce LangGraph orchestration (`app/agent/graph.py`, `app/advanced/engine.py`).
 
 Completion criteria:
 - Frontend can communicate with FastAPI.
@@ -67,25 +68,25 @@ Completion criteria:
 - AI responses are returned successfully.
 - Backend failures are handled predictably.
 
-### Phase 3 — Frontend Application
+### Phase 3 — Frontend Application ✅
 
 **Goal:** Build the primary application experience.
 
 Tasks:
-- [x] Initialize React and TypeScript.
-- [x] Configure Vite.
-- [x] Implement initial Overview interface.
-- [x] Implement AI Assistant interface.
-- [x] Implement chat history in the current interface.
-- [x] Implement Markdown response rendering.
-- [ ] Build global cluster selector.
-- [ ] Connect Overview to real backend data.
-- [ ] Implement Cluster Explorer.
-- [ ] Implement Repository Explorer.
-- [ ] Implement CI/CD interface.
-- [ ] Implement Observability interface.
-- [ ] Implement Incident Center.
-- [ ] Add loading, empty, and error states consistently.
+- ✅ Initialize React and TypeScript.
+- ✅ Configure Vite.
+- ✅ Implement initial Overview interface (2-column runtime/cluster panels + capability table).
+- ✅ Implement AI Assistant interface (engineering copilot, 4-layer signal separation, live metadata/thinking/streaming, syntax-highlighted blocks, Light/Dark matte graphite themes).
+- ✅ Implement chat history in the current interface (`localStorage` sessions with search, delete, and clear controls).
+- ✅ Implement Markdown response rendering (`react-markdown` + `remark-gfm` + terminal/warning/evidence blocks, plus inline eye-level `InlineAiAnalysis`).
+- ✅ Build global cluster selector.
+- ✅ Connect Overview to real backend data.
+- ✅ Implement Cluster Explorer (`ClusterExplorer.tsx` + `PodInspectorPanel.tsx`).
+- ✅ Implement Repository Explorer (`RepositoryExplorer.tsx`).
+- ✅ Implement CI/CD interface (`CicdPipelines.tsx`).
+- ✅ Implement Observability interface (`ObservabilityHub.tsx`).
+- ✅ Implement Incident Center (`IncidentCenter.tsx`).
+- ✅ Add loading, empty, and error states consistently (`StateNotice`, `StatusBadge`, `Modal`).
 
 Completion criteria:
 - Core pages are accessible through application navigation.
@@ -98,24 +99,24 @@ Completion criteria:
 **Goal:** Establish reliable infrastructure inspection.
 
 Tasks:
-- [x] Initialize Go module.
-- [x] Integrate Kubernetes client-go.
-- [x] Discover kubeconfig contexts.
-- [x] Implement cluster connectivity checks.
-- [x] Implement node inspection.
-- [x] Implement namespace inspection.
-- [x] Implement pod inspection.
-- [x] Implement event inspection.
-- [x] Expose REST endpoints.
-- [ ] Add deployment inspection.
-- [ ] Add ReplicaSet inspection.
-- [ ] Add StatefulSet inspection.
-- [ ] Add DaemonSet inspection.
-- [ ] Add service and endpoint inspection.
-- [ ] Add container log retrieval.
-- [ ] Add Kubernetes integration tests.
-- [ ] Add consistent API error responses.
-- [ ] Implement dedicated read-only RBAC configuration.
+- ✅ Initialize Go module (`Go 1.26.4`).
+- ✅ Integrate Kubernetes client-go (`v0.35.1`).
+- ✅ Discover kubeconfig contexts.
+- ✅ Implement cluster connectivity checks.
+- ✅ Implement node inspection.
+- ✅ Implement namespace inspection.
+- ✅ Implement pod inspection.
+- ✅ Implement event inspection.
+- ✅ Expose REST endpoints.
+- ✅ Add deployment inspection (`workloads.go`).
+- ✅ Add ReplicaSet inspection (`workloads.go`).
+- ✅ Add StatefulSet inspection (`workloads.go`).
+- [ ] Add DaemonSet inspection (not yet aggregated in `workloads.go`).
+- [ ] Add dedicated endpoint inspection (`Services` are mapped via `topology.go`; standalone Endpoint details pending).
+- ✅ Add container log retrieval (`inspector.go`).
+- ✅ Add Kubernetes integration/unit tests (`inspector_test.go`, `workloads_test.go`, `metrics_test.go`, `topology_test.go`).
+- ✅ Add consistent API error responses.
+- ✅ Implement dedicated read-only RBAC configuration (`infrastructure/helm/devops-intelligence/templates/serviceaccount-rbac.yaml`).
 
 Completion criteria:
 - Multiple Kubernetes contexts can be discovered.
@@ -123,23 +124,23 @@ Completion criteria:
 - Resource information is returned through documented APIs.
 - Inspection operations do not modify cluster resources.
 
-### Phase 5 — AI-Powered Kubernetes Investigation
+### Phase 5 — AI-Powered Kubernetes Investigation ✅
 
 **Goal:** Enable evidence-based Kubernetes troubleshooting.
 
 Tasks:
-- [ ] Connect FastAPI to the Go DevOps Engine.
-- [ ] Add cluster and namespace selection to investigations.
-- [ ] Implement investigation intent identification.
-- [ ] Implement evidence collection workflows.
-- [ ] Integrate pod, event, and workload information.
-- [ ] Implement CrashLoopBackOff investigation.
-- [ ] Implement OOMKilled investigation.
-- [ ] Implement ImagePullBackOff investigation.
-- [ ] Implement Pending pod investigation.
-- [ ] Generate structured investigation reports.
-- [ ] Display evidence and source references.
-- [ ] Add investigation history.
+- ✅ Connect FastAPI to the Go DevOps Engine (`app/services/devops_engine.py`).
+- ✅ Add cluster and namespace selection to investigations.
+- ✅ Implement investigation intent identification (`app/agent/intent.py`).
+- ✅ Implement evidence collection workflows (`app/agent/tools.py`).
+- ✅ Integrate pod, event, and workload information.
+- ✅ Implement CrashLoopBackOff investigation.
+- ✅ Implement OOMKilled investigation.
+- ✅ Implement ImagePullBackOff investigation.
+- ✅ Implement Pending pod investigation.
+- ✅ Generate structured investigation reports.
+- ✅ Display evidence and source references.
+- ✅ Add investigation history.
 
 Completion criteria:
 - The AI can investigate actual Kubernetes resources.
@@ -147,21 +148,21 @@ Completion criteria:
 - Missing information is clearly identified.
 - Recommendations remain separate from executed actions.
 
-### Phase 6 — Repository Intelligence and RAG
+### Phase 6 — Repository Intelligence and RAG ✅
 
 **Goal:** Enable AI analysis of infrastructure repositories and documentation.
 
 Tasks:
-- [ ] Implement repository integration.
-- [ ] Support Git repository ingestion.
-- [ ] Index source code and documentation.
-- [ ] Parse Kubernetes manifests.
-- [ ] Parse Helm charts.
-- [ ] Parse Terraform configuration.
-- [ ] Integrate ChromaDB.
-- [ ] Implement semantic retrieval.
-- [ ] Return source-file references and relevant sections.
-- [ ] Support repository-based troubleshooting.
+- ✅ Implement repository integration (`app/api/routes/repos.py`).
+- ✅ Support Git/local repository ingestion.
+- ✅ Index source code and documentation (`app/rag/parser.py`).
+- ✅ Parse Kubernetes manifests.
+- ✅ Parse Helm charts.
+- ✅ Parse Terraform configuration.
+- ✅ Integrate ChromaDB (`PersistentClient` in `app/rag/store.py`).
+- ✅ Implement semantic retrieval (`app/rag/embeddings.py`).
+- ✅ Return source-file references and relevant sections.
+- ✅ Support repository-based troubleshooting (`RepositoryExplorer.tsx` + inline AI).
 
 Completion criteria:
 - Repositories can be indexed.
@@ -169,41 +170,41 @@ Completion criteria:
 - AI answers reference actual repository content.
 - Repository content is treated as untrusted input.
 
-### Phase 7 — CI/CD Intelligence
+### Phase 7 — CI/CD Intelligence ✅
 
 **Goal:** Investigate pipeline failures and deployment issues.
 
 Tasks:
-- [ ] Integrate GitLab APIs.
-- [ ] Retrieve pipeline status.
-- [ ] Retrieve job status.
-- [ ] Retrieve approved job logs.
-- [ ] Identify failed pipeline stages.
-- [ ] Correlate failures with commits.
-- [ ] Analyze deployment failures.
-- [ ] Display pipeline investigation results.
+- ✅ Integrate GitLab APIs (plus GitHub Actions APIs in `internal/cicd/client.go`).
+- ✅ Retrieve pipeline status.
+- ✅ Retrieve job status.
+- ✅ Retrieve approved job logs (with Secret/token redaction).
+- ✅ Identify failed pipeline stages.
+- ✅ Correlate failures with commits and Kubernetes workloads.
+- ✅ Analyze deployment failures (inline per-job & pipeline AI diagnosis).
+- ✅ Display pipeline investigation results (`CicdPipelines.tsx`).
 
 Completion criteria:
 - Pipeline information is retrieved from actual integrations.
 - Failed jobs can be investigated.
 - Findings reference pipeline and job evidence.
 
-### Phase 8 — Observability and Incident Intelligence
+### Phase 8 — Observability and Incident Intelligence ✅
 
 **Goal:** Correlate metrics, logs, traces, and infrastructure events.
 
 Tasks:
-- [ ] Integrate Prometheus.
-- [ ] Integrate Grafana.
-- [ ] Integrate Loki.
-- [ ] Integrate OpenTelemetry.
-- [ ] Build service-health views.
-- [ ] Implement metric analysis.
-- [ ] Implement log investigation.
-- [ ] Implement trace correlation.
-- [ ] Correlate Kubernetes events with observability data.
-- [ ] Implement incident investigation workflows.
-- [ ] Add incident history and reporting.
+- ✅ Integrate Prometheus (`internal/observability/client.go`).
+- ✅ Integrate Grafana (dashboard links).
+- ✅ Integrate Loki.
+- ✅ Integrate OpenTelemetry / Tempo.
+- ✅ Build service-health views (`ObservabilityHub.tsx`).
+- ✅ Implement metric analysis (PromQL queries & sparklines).
+- ✅ Implement log investigation (LogQL & inline analysis).
+- ✅ Implement trace correlation (span waterfall drawer).
+- ✅ Correlate Kubernetes events with observability data (`app/incidents/correlator.py`).
+- ✅ Implement incident investigation workflows (`IncidentCenter.tsx` + inline AI).
+- ✅ Add incident history and reporting (SQLite `incidents.db`).
 
 Completion criteria:
 - The platform retrieves actual metrics, logs, and traces.
@@ -215,17 +216,17 @@ Completion criteria:
 **Goal:** Package and deploy the application on Kubernetes.
 
 Tasks:
-- [ ] Create Dockerfiles for frontend and backend services.
-- [ ] Build the Go engine image.
-- [ ] Configure service networking.
-- [ ] Configure persistent storage where required.
-- [ ] Create Helm charts.
-- [ ] Deploy to Minikube.
-- [ ] Configure Kubernetes Secrets securely.
-- [ ] Configure readiness and liveness probes.
-- [ ] Configure resource requests and limits.
+- ✅ Create Dockerfiles for frontend and backend services (`frontend/Dockerfile`, `ai-agent/Dockerfile`).
+- ✅ Build/package the Go engine image (`devops-engine/Dockerfile`, `docker-compose.yml`).
+- ✅ Configure service networking (`services.yaml`, `ingress.yaml`).
+- ✅ Configure persistent storage where required.
+- ✅ Create Helm charts (`infrastructure/helm/devops-intelligence/`).
+- [ ] Deploy to Minikube (in-cluster live validation pending).
+- ✅ Configure Kubernetes Secrets templates (`templates/secrets.yaml`).
+- ✅ Configure readiness and liveness probes (`templates/deployments.yaml`).
+- ✅ Configure resource requests and limits (`templates/deployments.yaml`, `values.yaml`).
 - [ ] Validate application communication inside Kubernetes.
-- [ ] Document installation and upgrade procedures.
+- ✅ Document installation and upgrade procedures (`README.md`, `infrastructure/docker/README.md`).
 
 Completion criteria:
 - Application components run as Kubernetes workloads.
@@ -233,21 +234,21 @@ Completion criteria:
 - Configuration and secrets are managed securely.
 - Application health can be monitored.
 
-### Phase 10 — Advanced Intelligence and Controlled Remediation
+### Phase 10 — Advanced Intelligence and Controlled Remediation ✅
 
 **Goal:** Introduce advanced operational reasoning and controlled execution.
 
 Tasks:
-- [ ] Build service dependency mapping.
-- [ ] Implement multi-step investigation workflows.
-- [ ] Add investigation correlation across services.
-- [ ] Generate remediation proposals.
-- [ ] Implement impact and risk validation.
-- [ ] Implement explicit human approval.
-- [ ] Introduce restricted execution permissions.
-- [ ] Implement audit logging.
-- [ ] Verify post-execution state.
-- [ ] Add failure handling and recovery procedures.
+- ✅ Build service dependency mapping (`internal/kubernetes/topology.go`).
+- ✅ Implement multi-step investigation workflows (`app/advanced/engine.py`).
+- ✅ Add investigation correlation across services (historical comparison + blast radius).
+- ✅ Generate remediation proposals (`app/advanced/remediation.py`).
+- ✅ Implement impact and risk validation (dry-run command preview & risk levels).
+- ✅ Implement explicit human approval (`AgentStudio.tsx` approvals queue).
+- ✅ Introduce restricted execution permissions (allowlisted `kubectl` actions behind `REMEDIATION_EXECUTION_ENABLED`).
+- ✅ Implement audit logging (`governance.db`).
+- ✅ Verify post-execution state & command output recording.
+- ✅ Add failure handling and recovery procedures.
 
 Completion criteria:
 - Investigations can correlate multiple evidence sources.
@@ -260,15 +261,15 @@ Completion criteria:
 **Goal:** Prepare the platform for secure, reliable deployment.
 
 Tasks:
-- [ ] Implement authentication.
-- [ ] Implement role-based access control.
+- ✅ Implement authentication (static Bearer RBAC tokens in `core/security.py` and `internal/security/middleware.go`; external SSO/OIDC remains planned).
+- ✅ Implement role-based access control (`viewer`, `operator`, `admin` roles).
 - [ ] Configure TLS.
 - [ ] Add production secrets management.
-- [ ] Implement rate limiting.
+- ✅ Implement rate limiting (per-IP RPM enforcement & payload limits).
 - [ ] Configure network policies.
-- [ ] Add application monitoring.
+- ✅ Add application monitoring (health probes & Observability Hub).
 - [ ] Add backup and recovery procedures.
-- [ ] Perform security testing.
+- ✅ Perform security testing (`test_security.py`, `middleware_test.go`).
 - [ ] Perform load and reliability testing.
 - [ ] Evaluate AWS EKS deployment.
 - [ ] Document production operations.

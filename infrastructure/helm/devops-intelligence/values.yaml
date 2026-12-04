@@ -1,0 +1,74 @@
+replicaCount:
+  devopsEngine: 1
+  aiAgent: 1
+  frontend: 1
+
+images:
+  devopsEngine:
+    repository: devops-intelligence/devops-engine
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  aiAgent:
+    repository: devops-intelligence/ai-agent
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  frontend:
+    repository: devops-intelligence/frontend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: ""
+
+security:
+  authEnabled: true
+  existingSecretName: ""
+  rateLimitRpm: 120
+  devopsRateLimitRpm: 300
+  remediationExecutionEnabled: false
+
+ai:
+  ollamaBaseUrl: "http://ollama.devops-intelligence.svc.cluster.local:11434"
+  ollamaModel: "qwen3:4b"
+  frontendOrigin: "http://localhost:5175"
+
+observability:
+  prometheusUrl: ""
+  lokiUrl: ""
+  grafanaUrl: ""
+  otelUrl: ""
+
+cicd:
+  gitlabBaseUrl: "https://gitlab.com"
+  gitlabProject: ""
+  githubRepo: ""
+
+ingress:
+  enabled: false
+  className: "nginx"
+  host: "devops-intelligence.local"
+  tls: []
+
+resources:
+  devopsEngine:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  aiAgent:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  frontend:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

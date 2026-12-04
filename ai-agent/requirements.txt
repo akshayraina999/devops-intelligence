@@ -3,3 +3,6 @@ uvicorn[standard]
 httpx
 pydantic-settings
 python-dotenv
+langgraph
+chromadb
+PyYAML

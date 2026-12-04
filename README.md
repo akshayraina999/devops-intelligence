@@ -189,7 +189,7 @@ go run ./cmd/server
 Ensure Ollama is running and the configured model is available:
 
 ```bash
-ollama pull qwen3:8b
+ollama pull qwen3:4b
 ollama list
 ```
 

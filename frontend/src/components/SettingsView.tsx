@@ -1,0 +1,465 @@
+import { useCallback, useEffect, useState } from "react";
+import { Moon, RefreshCw, Settings, ShieldCheck, Sun } from "lucide-react";
+
+import {
+  getAiHealth,
+  switchAiModel,
+  type AiHealthResponse,
+} from "../services/aiApi";
+import {
+  getCicdConfig,
+  getObservabilityConfig,
+  type CicdConfigStatus,
+  type ClusterStatusesResponse,
+  type ObservabilityConfigStatus,
+} from "../services/devopsApi";
+import { getSecurityStatus, type SecurityStatus } from "../services/advancedApi";
+import { StateNotice, StatusBadge } from "./ui";
+
+interface SettingsViewProps {
+  clusterData: ClusterStatusesResponse | null;
+  selectedContext: string;
+  onModelChanged?: () => void;
+  theme?: "dark" | "light";
+  onToggleTheme?: () => void;
+}
+
+const iconProps = { size: 16, strokeWidth: 1.5 } as const;
+
+const PLANNED_CAPABILITIES = [
+  {
+    name: "Multi-Cloud Live Account Inventory (AWS, Azure, GCP)",
+    detail:
+      "Terraform IaC files are searchable in Infrastructure; direct read-only cloud provider APIs are planned.",
+  },
+  {
+    name: "SSO & OIDC Identity Provider Integration",
+    detail:
+      "Static Bearer RBAC tokens (viewer, operator, admin) are active; external OIDC/SSO login is planned.",
+  },
+  {
+    name: "Automated GitOps PR Remediation Generation",
+    detail:
+      "Allowlisted dry-run and gated kubectl actions are active; automated Git branch/PR generation is planned.",
+  },
+];
+
+export function SettingsView({
+  clusterData,
+  selectedContext,
+  onModelChanged,
+  theme = "dark",
+  onToggleTheme,
+}: SettingsViewProps) {
+  const [aiHealth, setAiHealth] = useState<AiHealthResponse | null>(null);
+  const [security, setSecurity] = useState<SecurityStatus | null>(null);
+  const [cicd, setCicd] = useState<CicdConfigStatus | null>(null);
+  const [obs, setObs] = useState<ObservabilityConfigStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const [switchNotice, setSwitchNotice] = useState("");
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    const [aiRes, secRes, cicdRes, obsRes] = await Promise.allSettled([
+      getAiHealth(),
+      getSecurityStatus(),
+      getCicdConfig(),
+      getObservabilityConfig(),
+    ]);
+
+    if (aiRes.status === "fulfilled") setAiHealth(aiRes.value);
+    if (secRes.status === "fulfilled") setSecurity(secRes.value);
+    if (cicdRes.status === "fulfilled") setCicd(cicdRes.value);
+    if (obsRes.status === "fulfilled") setObs(obsRes.value);
+
+    const failures = [aiRes, secRes, cicdRes, obsRes].filter(
+      (r) => r.status === "rejected",
+    );
+    if (failures.length === 4) {
+      setError("Unable to reach AI Agent or Go DevOps Engine configuration endpoints.");
+    }
+    setLoading(false);
+  }, []);
+
+  const handleModelChange = async (nextModel: string) => {
+    if (!nextModel || nextModel === aiHealth?.configured_model) return;
+    setSwitchingModel(true);
+    setSwitchNotice("");
+    setError("");
+    try {
+      const res = await switchAiModel(nextModel, true);
+      setSwitchNotice(
+        res.persisted
+          ? `Switched active model to ${res.model} (saved to root .env).`
+          : `Switched active model to ${res.model}.`,
+      );
+      await loadSettings();
+      onModelChanged?.();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to switch AI model.",
+      );
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  return (
+    <div className="settings-page">
+      <div className="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p>
+            Read-only workspace configuration, connected runtime integrations,
+            active security guardrails, and planned capabilities.
+          </p>
+        </div>
+
+        <div className="page-head-actions">
+          <button
+            type="button"
+            className="secondary"
+            onClick={loadSettings}
+            disabled={loading}
+          >
+            <RefreshCw {...iconProps} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <StateNotice variant="error">{error}</StateNotice>}
+      {switchNotice && <StateNotice variant="info">{switchNotice}</StateNotice>}
+
+      {loading && !aiHealth && !security ? (
+        <StateNotice variant="loading">
+          Loading workspace runtime configuration...
+        </StateNotice>
+      ) : (
+        <div className="settings-grid">
+          <section className="panel table-panel">
+            <div className="panel-subhead">
+              <Settings {...iconProps} />
+              <h2>Runtime &amp; Integration Endpoints</h2>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Component</th>
+                    <th>Configuration</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Interface Theme</td>
+                    <td className="meta">
+                      {theme === "dark"
+                        ? "Dark matte graphite"
+                        : "Light high-contrast graphite"}
+                    </td>
+                    <td>
+                      {onToggleTheme ? (
+                        <button
+                          type="button"
+                          className="table-action"
+                          onClick={onToggleTheme}
+                        >
+                          {theme === "dark" ? (
+                            <Sun size={14} strokeWidth={1.5} />
+                          ) : (
+                            <Moon size={14} strokeWidth={1.5} />
+                          )}
+                          Switch to {theme === "dark" ? "Light" : "Dark"}
+                        </button>
+                      ) : (
+                        <span className="mono">{theme}</span>
+                      )}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      AI Runtime ({aiHealth?.provider || "ollama"})
+                    </td>
+                    <td>
+                      <div className="settings-model-control">
+                        {aiHealth && aiHealth.available_models.length > 0 ? (
+                          <select
+                            className="settings-model-select mono"
+                            aria-label="Active LLM model"
+                            value={
+                              aiHealth.available_models.includes(
+                                aiHealth.configured_model,
+                              )
+                                ? aiHealth.configured_model
+                                : "__missing__"
+                            }
+                            onChange={(e) => handleModelChange(e.target.value)}
+                            disabled={switchingModel}
+                          >
+                            {!aiHealth.available_models.includes(
+                              aiHealth.configured_model,
+                            ) && (
+                              <option value="__missing__" disabled>
+                                {aiHealth.configured_model} (not installed)
+                              </option>
+                            )}
+                            {aiHealth.available_models.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="mono">
+                            {aiHealth?.configured_model || "--"}
+                          </span>
+                        )}
+                        <span className="meta mono">
+                          {aiHealth?.ollama_base_url || "--"}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          aiHealth?.status === "ready"
+                            ? "ok"
+                            : aiHealth
+                              ? "warn"
+                              : "neutral"
+                        }
+                        dot
+                      >
+                        {aiHealth?.status === "ready"
+                          ? "Operational"
+                          : aiHealth
+                            ? "Degraded"
+                            : "Unavailable"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Go DevOps Engine</td>
+                    <td className="mono">
+                      {aiHealth?.devops_engine_url || "http://127.0.0.1:8080"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={aiHealth?.devops_engine_reachable ? "ok" : "bad"}
+                        dot
+                      >
+                        {aiHealth?.devops_engine_reachable
+                          ? "Connected"
+                          : "Unreachable"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Kubernetes Contexts</td>
+                    <td className="mono">
+                      {selectedContext || "None"} ({clusterData?.clusters.length ?? 0}{" "}
+                      discovered)
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          clusterData?.clusters.some((c) => c.connected)
+                            ? "ok"
+                            : "warn"
+                        }
+                        dot
+                      >
+                        {clusterData?.clusters.some((c) => c.connected)
+                          ? "Operational"
+                          : "Disconnected"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>GitLab CI/CD</td>
+                    <td className="mono">
+                      {cicd?.gitlab_base_url || "https://gitlab.com"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={cicd?.gitlab_configured ? "ok" : "neutral"}
+                      >
+                        {cicd?.gitlab_configured
+                          ? "Token configured"
+                          : "Public / unconfigured"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>GitHub Actions</td>
+                    <td className="mono">
+                      {cicd?.github_default_repo || "api.github.com"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={cicd?.github_configured ? "ok" : "neutral"}
+                      >
+                        {cicd?.github_configured
+                          ? "Token configured"
+                          : "Public / unconfigured"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Prometheus / Loki / Grafana / OTel</td>
+                    <td className="mono">
+                      {[
+                        obs?.prometheus_configured && "Prometheus",
+                        obs?.loki_configured && "Loki",
+                        obs?.grafana_configured && "Grafana",
+                        obs?.otel_configured && "OpenTelemetry",
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "No external telemetry URLs set"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          obs?.prometheus_configured ||
+                          obs?.loki_configured ||
+                          obs?.grafana_configured ||
+                          obs?.otel_configured
+                            ? "ok"
+                            : "neutral"
+                        }
+                      >
+                        {obs?.prometheus_configured ||
+                        obs?.loki_configured ||
+                        obs?.grafana_configured ||
+                        obs?.otel_configured
+                          ? "Configured"
+                          : "Unconfigured"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel table-panel">
+            <div className="panel-subhead">
+              <ShieldCheck {...iconProps} />
+              <h2>Security &amp; Governance Controls</h2>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Policy</th>
+                    <th>Active Value</th>
+                    <th>State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>RBAC Bearer Authentication</td>
+                    <td className="mono">
+                      {security
+                        ? `${security.configured_token_count} token(s)`
+                        : "--"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={security?.auth_enabled ? "ok" : "neutral"}
+                      >
+                        {security?.auth_enabled ? "Enforced" : "Local dev mode"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>API Rate Limiting</td>
+                    <td className="mono">
+                      {security ? `${security.rate_limit_rpm} req/min` : "--"}
+                    </td>
+                    <td>
+                      <StatusBadge tone="ok">Active</StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Human-Approved Remediation Gate</td>
+                    <td className="mono">
+                      {security?.remediation_execution_enabled
+                        ? "Live kubectl allowed after approval"
+                        : "Dry-run only"}
+                    </td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          security?.remediation_execution_enabled
+                            ? "warn"
+                            : "ok"
+                        }
+                      >
+                        {security?.remediation_execution_enabled
+                          ? "Live Enabled"
+                          : "Safe Read-Only / Dry-Run"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Secret &amp; Token Redaction</td>
+                    <td className="mono">Pod logs, Loki streams, CI/CD job logs</td>
+                    <td>
+                      <StatusBadge
+                        tone={
+                          security?.secret_redaction_active ? "ok" : "neutral"
+                        }
+                      >
+                        {security?.secret_redaction_active
+                          ? "Active"
+                          : "Unknown"}
+                      </StatusBadge>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel table-panel">
+            <div className="panel-subhead">
+              <h2>Planned Platform Capabilities</h2>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Capability</th>
+                    <th>Scope &amp; Current Workaround</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {PLANNED_CAPABILITIES.map((cap) => (
+                    <tr key={cap.name}>
+                      <td>{cap.name}</td>
+                      <td className="meta">{cap.detail}</td>
+                      <td>
+                        <StatusBadge tone="neutral">Planned</StatusBadge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

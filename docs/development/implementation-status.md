@@ -1,9 +1,9 @@
 # DevOps Intelligence — Implementation Status
 
 **Document Type:** Development Progress Tracker  
-**Version:** 1.0  
-**Last Updated:** 2026-11-21  
-**Status:** Active Development
+**Version:** 2.0  
+**Last Updated:** 2026-12-04  
+**Status:** Phases 1–9 + Design System & Copilot Refactor Implemented
 
 ---
 
@@ -13,171 +13,85 @@ This document tracks the actual implementation status of DevOps Intelligence.
 
 It distinguishes between:
 
-- Implemented: Functionality has been developed.
-- Tested: Functionality has been verified.
-- In Progress: Implementation has started but is incomplete.
-- Planned: Approved for future development.
-- Blocked: Cannot proceed due to an unresolved dependency or issue.
+- **Implemented:** Functionality has been developed in the codebase.
+- **Tested:** Functionality has been verified via automated test suites, builds, or live environment checks.
+- **In Progress:** Implementation has started but is incomplete.
+- **Planned:** Approved for future development.
+- **Blocked:** Cannot proceed due to an unresolved dependency or issue.
 
 A feature must not be marked as tested merely because its source code exists.
 
-## 2. Project Foundation
+## 2. Project Foundation & Lifecycle Tooling
 
 | Component | Status | Notes |
 |---|---|---|
-| Project directory structure | Implemented | Initial structure created |
-| Git repository | In Use | Initial commit status to be verified |
-| Project requirements | Documented | PRD created |
-| System architecture | Documented | Architecture specification created |
-| Technology stack | Documented | Technology choices documented |
-| Project workflow | Documented | Investigation workflow documented |
-| Security and safety | Documented | Initial security requirements created |
-| Development roadmap | Documented | Milestones defined |
+| Project directory structure | Implemented | `frontend`, `ai-agent`, `devops-engine`, `infrastructure`, `scripts`, `docs` |
+| Single root `.env` config | Implemented | Root `.env` / `.env.example` shared across `ai-agent`, `devctl.sh`, and Docker Compose |
+| Unified lifecycle CLI (`Makefile` + `scripts/devctl.sh`) | Tested | `setup`, `precheck`, `start`, `start-bg`, `stop`, `status`, `logs`, `destroy`, `test`, `docker-up`, `docker-down` |
+| Docker & Docker Compose packaging | Implemented | Multi-stage Dockerfiles + `infrastructure/docker/docker-compose.yml` |
+| Helm chart (`infrastructure/helm/devops-intelligence`) | Implemented | Chart templates and `values.yaml` (`qwen3:4b` default) |
+| CI workflow (`.github/workflows/ci.yml`) | Implemented | Automated Go, Python, and Frontend checks |
 
 ## 3. Frontend
 
 | Feature | Status | Notes |
 |---|---|---|
-| React initialization | Tested | Application initialized |
-| TypeScript configuration | Implemented | Configured |
-| Vite development server | Tested | Running on port 5175 |
-| Overview interface | Implemented | Initial dashboard UI |
-| AI Assistant interface | Implemented | Chat interface available |
-| Chat history | Implemented | Current interface functionality |
-| Markdown rendering | Implemented | React Markdown and remark-gfm |
-| FastAPI connectivity | Tested | CORS issue resolved |
-| Global cluster selector | Planned | Not implemented |
-| Cluster Explorer | Planned | Not integrated |
-| Repository Explorer | Planned | Not implemented |
-| CI/CD interface integration | Planned | Not implemented |
-| Observability integration | Planned | Not implemented |
-| Incident Center integration | Planned | Not implemented |
+| React + TypeScript + Vite | Tested | `tsc --noEmit` & production Vite build verified |
+| Matte graphite design system & Light/Dark themes | Tested | Dual Light (`#fafafa`/`#ffffff`) and Dark (`#141415`/`#19191b`) themes via `tokens.css`, `system.css`, pre-paint `index.html` script, topbar & Settings toggles, shared `ui/` components, responsive sidebar |
+| Overview & global cluster selector | Tested | Live context switcher, connection-required handling when cluster unreachable |
+| Kubernetes Explorer (`ClusterExplorer.tsx`) | Tested | Pods, Workloads, Nodes (with capacity), Resources, Events, Namespaces, sorting, pagination |
+| Pod Inspector (`PodInspectorPanel.tsx`) | Tested | Container states, termination history, conditions, labels, log viewer + inline eye-level `Investigate` |
+| Inline Eye-Level AI Analysis (`InlineAiAnalysis.tsx`) | Tested | Dedicated scrollable AI frame embedded across Kubernetes Pod Inspector, Deployments (pipeline & per-job), Infrastructure (repo & search hits), and Monitoring (overview, service & trace drawers) with optional `Open in Copilot` handoff |
+| AI Assistant Copilot (`AiAssistant.tsx` + `MarkdownCodeBlock.tsx`) | Tested | SSE streaming, syntax highlighting, `Suggested · Not executed` terminal tags, copy command, error recovery, `localStorage` session history |
+| Live local model switcher (`AI Assistant` & `Settings`) | Tested | Discovers local Ollama / `llama.cpp` models and switches + persists to root `.env` |
+| Repository Explorer (`RepositoryExplorer.tsx`) | Tested | Local repo ingestion, file/type filter, semantic search, `Ask AI` handoff |
+| CI/CD Pipelines (`CicdPipelines.tsx`) | Tested | GitLab & GitHub Actions support, full URL parsing, recurring failure detection, job logs, inline pipeline & per-job AI analysis |
+| Observability Hub (`ObservabilityHub.tsx`) | Tested | Service health matrix, PromQL metrics/sparklines, Loki logs, trace waterfall drawer, Grafana links |
+| Incident Center (`IncidentCenter.tsx`) | Tested | Auto-correlation scan, status workflow, timeline notes, rule + AI hypotheses |
+| Automation & Governance (`AgentStudio.tsx`) | Tested | Multi-step workflows, service dependency map, history diff, human-approved remediations, audit log |
 
-## 4. Python AI Backend
-
-| Feature | Status | Notes |
-|---|---|---|
-| Python virtual environment | Implemented | Python 3.12 |
-| FastAPI application | Tested | Running on port 8000 |
-| Health endpoint | Tested | Responding successfully |
-| Environment configuration | Implemented | pydantic-settings |
-| CORS configuration | Tested | Frontend origin configured |
-| Ollama connectivity | Tested | Local runtime reachable |
-| Model discovery | Tested | qwen3:8b detected |
-| AI chat endpoint | Tested | Real model response received |
-| Error handling | Implemented | Initial handling available |
-| LangGraph orchestration | Planned | Not integrated |
-| Structured investigation workflows | Planned | Not implemented |
-| RAG integration | Planned | Not implemented |
-
-## 5. Go DevOps Engine
+## 4. Python AI Backend (`ai-agent/`)
 
 | Feature | Status | Notes |
 |---|---|---|
-| Go module initialization | Implemented | Module configured |
-| Kubernetes client-go | Implemented | v0.35.1 |
-| Kubeconfig discovery | Tested | Context discovery implemented |
-| Context selection | Tested | Explicit context supported |
-| Cluster connectivity | Tested | API server connection verified |
-| Kubernetes version discovery | Tested | Version returned successfully |
-| Node inspection | Tested | Node information retrieved |
-| Namespace inspection | Tested | Namespace information retrieved |
-| Pod inspection | Tested | Pod information retrieved |
-| Event inspection | Tested | Events retrieved |
-| REST API server | Tested | Running on port 8080 |
-| Deployment inspection | Planned | Not implemented |
-| Container log retrieval | Planned | Not implemented |
-| Kubernetes RBAC manifests | Planned | Not implemented |
-| GitLab integration | Planned | Not implemented |
-| Prometheus integration | Planned | Not implemented |
+| FastAPI application (`Python 3.12` `.venv`) | Tested | Verified via `unittest` (`test_ai_api.py` + `test_security.py`) |
+| Root `.env` + multi-provider LLM config | Tested | Supports Ollama (`/api/chat`) and `llama.cpp` (`/v1/chat/completions`), default `qwen3:4b` |
+| Live model discovery & validation (`POST /api/v1/ai/model`) | Tested | Validates local availability and persists selection to root `.env` |
+| SSE chat streaming + `<think>` separation | Tested | Both Ollama NDJSON and `llama.cpp` OpenAI SSE supported |
+| LangGraph orchestration (`graph.py`) | Tested | Deterministic `classify_intent` → `gather_context` → `build_prompt` → `generate_response` |
+| Explicit CI/CD scoping & anti-hallucination guardrails | Tested | Locks `cicd_project`/`pipeline_id`/`cicd_job_id` to `iac_or_cicd`, extracts failure lines, blocks blaming unrelated Minikube pods, surfaces log fetch errors |
+| Repository RAG (`app/rag/` + ChromaDB `1.5.9`) | Tested | Embedded `PersistentClient` (`.chroma/`), line-exact chunking, Secret redaction, `local:hash-384` / optional Ollama embed |
+| Incident correlation & SQLite persistence (`incidents.db`) | Tested | Multi-signal grouping, auto-reopen on recurring failures, rule + LLM hypotheses |
+| Advanced workflows, governance & RBAC (`governance.db`) | Tested | Dependency map, dry-run allowlisted remediations, human approval gate, bearer RBAC, rate limiting |
 
-## 6. AI and Model Runtime
+## 5. Go DevOps Engine (`devops-engine/`)
 
 | Feature | Status | Notes |
 |---|---|---|
-| Ollama installation | Tested | Native macOS installation |
-| qwen3:8b download | Tested | Model available locally |
-| Model inference | Tested | AI response generated |
-| DevOps system prompt | Implemented | Initial instructions configured |
-| Evidence-backed Kubernetes analysis | Planned | Requires Go integration |
-| Automated root-cause investigation | Planned | Requires orchestration |
-| Multi-step AI workflows | Planned | LangGraph integration |
-| Human-approved remediation | Planned | Future milestone |
+| Go `1.26.4` + `k8s.io/client-go v0.35.1` | Tested | `go test -count=1 ./...`, `go vet ./...`, `go build ./...` verified |
+| Multi-context kubeconfig discovery & health aggregation | Tested | Inspects cluster readiness, pods, restarts without mutating active kubeconfig context |
+| Pods, Workloads, Nodes, Namespaces, Events & Logs | Tested | Paginated inspection, Deployment/ReplicaSet/StatefulSet status, previous/current container logs |
+| Node & Pod resource metrics (`metrics-server`) | Tested | Allocation fallback when `metrics-server` is unavailable |
+| Service dependency topology (`topology.go`) | Tested | Workload/Service dependency mapping |
+| CI/CD client (`internal/cicd/client.go`) | Tested | GitLab & GitHub Actions insights, recurring failures, job logs, URL normalization |
+| Observability client (`internal/observability/client.go`) | Tested | Prometheus, Loki, Grafana, OpenTelemetry integrations with degraded fallback |
+| Security middleware (`internal/security/middleware.go`) | Tested | Optional bearer auth + per-client rate limiting |
 
-## 7. Kubernetes Environment
+## 6. Known Limitations & Planned Items
 
-| Feature | Status | Notes |
+| Item | Status | Notes |
 |---|---|---|
-| Minikube installation | Tested | Local cluster available |
-| Minikube startup | Tested | Healthy |
-| Kubernetes API connectivity | Tested | API server reachable |
-| Node readiness | Tested | Node Ready |
-| Kubernetes context | Tested | minikube |
-| Docker runtime | Tested | Available through Minikube |
-| Platform Helm deployment | Planned | Not started |
-| Application deployment | Planned | Not started |
+| PostgreSQL production persistence | Planned | Currently using embedded SQLite (`incidents.db`, `governance.db`) + ChromaDB (`chroma.sqlite3`) |
+| Multi-cloud live account inventory (AWS/Azure/GCP SDKs) | Planned | Terraform manifests are indexed via Repository RAG; direct cloud SDK discovery is not implemented |
+| External SSO / OIDC login | Planned | Static bearer RBAC tokens (`viewer`, `operator`, `admin`) are implemented |
+| Automated GitOps branch/PR generation | Planned | Remediation actions support dry-run diffs and gated allowlisted `kubectl` actions only |
+| Unauthenticated GitHub Actions job logs | Limitation | Listing public GitHub runs/jobs works without a token; downloading job logs requires `GITHUB_TOKEN` per GitHub API rules |
 
-## 8. Databases and Observability
-
-| Component | Status | Notes |
-|---|---|---|
-| PostgreSQL | Planned | Not integrated |
-| ChromaDB | Planned | Not integrated |
-| Prometheus | Planned | Not integrated |
-| Grafana | Planned | Not integrated |
-| Loki | Planned | Not integrated |
-| OpenTelemetry | Planned | Not integrated |
-
-## 9. CI/CD and Repository Intelligence
-
-| Feature | Status | Notes |
-|---|---|---|
-| Git repository | In Use | Project source control |
-| GitHub integration | In Use | Repository hosting |
-| GitLab API integration | Planned | Not implemented |
-| Pipeline investigation | Planned | Not implemented |
-| Repository ingestion | Planned | Not implemented |
-| Source-code indexing | Planned | Not implemented |
-| Semantic retrieval | Planned | Requires ChromaDB |
-
-## 10. Current Development Priorities
-
-The next implementation priorities are:
-
-1. Complete and verify the project documentation.
-2. Connect the React frontend to the Go DevOps Engine.
-3. Retrieve real Kubernetes context information in the frontend.
-4. Implement the global cluster selector.
-5. Connect the Cluster Explorer to real Kubernetes APIs.
-6. Connect FastAPI to the Go engine.
-7. Implement the first evidence-backed Kubernetes investigation.
-
-## 11. Verification Requirements
+## 7. Verification Requirements
 
 Before changing a feature's status:
 
-- Run relevant tests.
-- Verify the expected API response.
-- Confirm the feature works in the intended environment.
-- Record known limitations.
-- Update this document.
-
-For infrastructure integrations, verify that the data comes from the actual target environment.
-
-## 12. Status Update Policy
-
-Update this document whenever:
-
-- A new feature is implemented.
-- A test or integration is successfully verified.
-- An implementation is partially completed.
-- A planned feature is deferred.
-- A technical decision changes.
-- A blocker is identified or resolved.
-
-Do not mark planned capabilities as implemented based on architecture documents or roadmap definitions.
-
----
-
-**Document ownership:** DevOps Intelligence Project  
-**Review frequency:** After each meaningful development milestone.
+- Run relevant automated test suites (`make test` or component checks).
+- Verify expected API/UI behavior in the local environment.
+- Record known limitations and update this tracker honestly.
+- Do not mark planned capabilities as implemented.

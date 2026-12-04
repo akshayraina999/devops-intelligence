@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -8,11 +10,16 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
+var (
+	ErrContextRequired = errors.New("Kubernetes context is required")
+	ErrContextNotFound = errors.New("Kubernetes context was not found in kubeconfig")
+)
+
 // NewClientForContext creates a Kubernetes client for an explicitly
 // selected kubeconfig context. It does not change the current context.
 func NewClientForContext(contextName string) (*kubeclient.Clientset, error) {
 	if contextName == "" {
-		return nil, fmt.Errorf("Kubernetes context is required")
+		return nil, ErrContextRequired
 	}
 
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -24,7 +31,7 @@ func NewClientForContext(contextName string) (*kubeclient.Clientset, error) {
 
 	contextConfig, exists := config.Contexts[contextName]
 	if !exists || contextConfig == nil {
-		return nil, fmt.Errorf("Kubernetes context %q not found", contextName)
+		return nil, fmt.Errorf("%w: %q", ErrContextNotFound, contextName)
 	}
 
 	overrides := &clientcmd.ConfigOverrides{
@@ -61,8 +68,20 @@ type ConnectionInfo struct {
 
 // CheckConnection verifies connectivity by querying the API server.
 func CheckConnection(contextName string) (ConnectionInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	return CheckConnectionWithContext(ctx, contextName)
+}
+
+// CheckConnectionWithContext verifies connectivity using the supplied context.
+func CheckConnectionWithContext(ctx context.Context, contextName string) (ConnectionInfo, error) {
 	clientset, err := NewClientForContext(contextName)
 	if err != nil {
+		return ConnectionInfo{}, err
+	}
+
+	if err := ctx.Err(); err != nil {
 		return ConnectionInfo{}, err
 	}
 
