@@ -1,222 +1,81 @@
 # DevOps Intelligence — Technology Stack
 
 **Document Type:** Technology Stack Specification  
-**Version:** 1.0  
-**Status:** Initial specification
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Updated to Reflect Implemented Stack
 
 ---
 
 ## 1. Overview
 
-DevOps Intelligence uses a combination of frontend, backend, infrastructure, AI, and observability technologies.
+DevOps Intelligence uses an open-source, local-first stack optimized for evidence-based DevOps and SRE troubleshooting while keeping Kubernetes, CI/CD, and observability backends modular.
 
-The stack is designed around:
-
-- Local-first development.
-- Open-source technologies where practical.
-- Modular architecture.
-- Kubernetes-native integrations.
-- AI-assisted operational investigations.
-- Future cloud deployment.
-
-Technologies are introduced incrementally rather than all at once.
+---
 
 ## 2. Frontend Technologies
 
-| Technology | Purpose | Status |
-|---|---|---|
-| React | UI component framework | Implemented |
-| TypeScript | Type safety | Implemented |
-| Vite | Frontend development and build tooling | Implemented |
-| Lucide React | UI icons | Selected |
-| React Markdown | Render AI responses | Implemented |
-| remark-gfm | Markdown tables and GitHub-style formatting | Implemented |
+| Technology | Version / Notes | Purpose | Status |
+|---|---|---|---|
+| React | `19.3.1` | Component UI & stateful workspace | Implemented |
+| TypeScript | `~7.0.2` (`tsc --noEmit`) | Static type safety across API clients & views | Implemented |
+| Vite | `8.3.8` | Dev proxy (`/ai-api`, `/devops-api`) & production bundler | Implemented |
+| Lucide React | `1.74.0` | Unified monochrome line icons | Implemented |
+| React Markdown & `remark-gfm` | `10.1.0` / `4.0.1` | Markdown, tables, terminal command cards, and warning callouts | Implemented |
+| Custom CSS Tokens | `tokens.css`, `system.css` | Dual Light & Dark matte graphite themes | Implemented |
 
-### Responsibilities
+---
 
-- Build the application dashboard.
-- Display Kubernetes resources.
-- Provide the AI Assistant interface.
-- Display investigation results.
-- Communicate with backend APIs.
-- Support responsive layouts.
-
-## 3. Python Backend Technologies
+## 3. Python AI Backend Technologies (`ai-agent/`)
 
 | Technology | Purpose | Status |
 |---|---|---|
-| Python 3.12 | Backend programming language | Implemented |
-| FastAPI | REST API framework | Implemented |
-| Uvicorn | ASGI application server | Implemented |
-| Pydantic | Request and response validation | Implemented |
-| HTTPX | Asynchronous HTTP communication | Implemented |
-| LangGraph | AI workflow orchestration | Planned |
-| python-dotenv / pydantic-settings | Environment configuration | Implemented |
+| Python `3.12` (`.venv`) | Backend runtime | Implemented |
+| FastAPI + Uvicorn | REST & Server-Sent Events (SSE) server | Implemented |
+| LangGraph (`StateGraph`) | Deterministic single-turn & multi-step investigation orchestration | Implemented |
+| Pydantic v2 / `pydantic-settings` | Request/response schemas & root `.env` configuration | Implemented |
+| HTTPX | Async communication with Go DevOps Engine, Ollama, and `llama.cpp` | Implemented |
+| SQLite (`sqlite3`) | Incident timelines (`incidents.db`) & governance/audit ledger (`governance.db`) | Implemented |
+| `unittest` (`ai-agent/tests/`) | Automated API, RAG, CI/CD, observability, workflow, and security tests | Implemented |
 
-### Responsibilities
+---
 
-- Expose AI APIs.
-- Handle model communication.
-- Orchestrate investigations.
-- Manage AI workflow state.
-- Integrate infrastructure tools.
-- Process retrieved evidence.
-
-## 4. Go DevOps Engine Technologies
+## 4. Go DevOps Engine Technologies (`devops-engine/`)
 
 | Technology | Purpose | Status |
 |---|---|---|
-| Go | Infrastructure integration service | Implemented |
-| Kubernetes client-go | Kubernetes API integration | Implemented |
-| Kubernetes API | Resource discovery and inspection | Implemented |
-| net/http | REST API server | Implemented |
+| Go `1.26.4` | Infrastructure integration API server | Implemented |
+| `k8s.io/client-go v0.35.1` | Multi-context Kubernetes inspection (`v1.35.1` API/machinery) | Implemented |
+| Standard library `net/http` | Method-routed REST server with pagination & timeouts | Implemented |
+| `internal/cicd` | GitLab & GitHub Actions API integration with redacted logs | Implemented |
+| `internal/observability` | Prometheus, Loki, Grafana, and OpenTelemetry clients | Implemented |
+| `internal/security` | Optional Bearer RBAC and per-IP rate limiting middleware | Implemented |
 
-### Kubernetes dependencies
+---
 
-- `k8s.io/api`
-- `k8s.io/apimachinery`
-- `k8s.io/client-go`
-
-The Kubernetes dependencies currently use version `v0.35.1`.
-
-### Responsibilities
-
-- Discover Kubernetes contexts.
-- Verify cluster connectivity.
-- Retrieve nodes and namespaces.
-- Retrieve pods and events.
-- Provide infrastructure information through REST APIs.
-
-## 5. AI and Model Technologies
+## 5. AI Runtime & Knowledge Retrieval
 
 | Technology | Purpose | Status |
 |---|---|---|
-| Ollama | Local LLM runtime | Implemented |
-| qwen3:8b | Initial local language model | Implemented |
-| LangGraph | Multi-step AI workflows | Planned |
-| Retrieval-Augmented Generation (RAG) | Evidence-based knowledge retrieval | Planned |
-| ChromaDB | Vector storage and semantic retrieval | Planned |
+| Ollama (`/api/chat`, `/api/tags`) | Local LLM inference (`qwen3:4b` default, switchable live) | Implemented |
+| `llama.cpp` (`llama-server` `/v1/*`) | Optional OpenAI-compatible GGUF local inference runtime | Implemented |
+| ChromaDB (`PersistentClient` `1.5.9`) | Vector storage and semantic code/IaC retrieval (`ai-agent/.chroma/`) | Implemented |
+| Hash-384 & Ollama Embeddings | Zero-dependency offline embedding default + optional Ollama embeddings | Implemented |
 
-### AI design principles
+---
 
-- Use local inference during initial development.
-- Ground infrastructure answers in retrieved evidence.
-- Distinguish observed facts from hypotheses.
-- Never fabricate infrastructure state.
-- Do not send credentials or secrets to the model.
-- Require human approval for future remediation actions.
-
-## 6. Database and Storage Technologies
+## 6. Storage, Packaging & Deployment
 
 | Technology | Purpose | Status |
 |---|---|---|
-| PostgreSQL | Persistent application data | Planned |
-| ChromaDB | Vector embeddings and retrieval | Planned |
-| Local filesystem | Initial configuration and development data | In use |
-
-### Planned PostgreSQL data
-
-- Investigation history.
-- Application settings.
-- Integration metadata.
-- Audit records.
-- Future user and access-control data.
-
-### Planned ChromaDB data
-
-- Repository documentation.
-- Source-code chunks.
-- Infrastructure configuration.
-- Indexed technical knowledge.
-
-## 7. Kubernetes and Infrastructure Technologies
-
-| Technology | Purpose | Status |
-|---|---|---|
-| Kubernetes | Container orchestration platform | Integrated through Minikube |
-| Minikube | Local Kubernetes environment | Running |
-| Docker | Container runtime and image building | Available through Minikube |
-| Helm | Application packaging and deployment | Selected |
-| AWS EKS | Future cloud Kubernetes deployment | Planned |
-| Terraform | Infrastructure provisioning integration | Planned |
-
-### Responsibilities
-
-- Run the platform locally.
-- Validate Kubernetes integrations.
-- Containerize application services.
-- Deploy the platform through Helm.
-- Prepare for future cloud deployment.
-
-## 8. CI/CD and Repository Integrations
-
-| Technology | Purpose | Status |
-|---|---|---|
-| Git | Source control | In use |
-| GitHub | Project repository hosting | In use |
-| GitLab API | Pipeline investigation | Planned |
-| GitHub Actions | Future CI/CD integration | Planned |
-| Terraform | Infrastructure configuration analysis | Planned |
-
-The platform will eventually analyze pipeline failures, build logs, repository changes, and infrastructure configuration.
-
-## 9. Observability Technologies
-
-| Technology | Purpose | Status |
-|---|---|---|
-| Prometheus | Metrics collection | Planned |
-| Grafana | Metrics visualization | Planned |
-| Loki | Log aggregation | Planned |
-| OpenTelemetry | Distributed tracing and instrumentation | Planned |
-
-These components will provide evidence for incident investigation and service-health analysis.
-
-## 10. Development Environment
-
-| Component | Current Configuration |
-|---|---|
-| Operating System | macOS |
-| Hardware | MacBook Air M5, 16 GB unified memory |
-| Frontend runtime | Node.js |
-| Python | 3.12 |
-| Go | 1.26.4 |
-| Kubernetes | Minikube |
-| Local LLM runtime | Ollama |
-| Initial model | qwen3:8b |
-
-Versions may change as the project evolves. Exact dependency versions should be maintained in the relevant package and module files.
-
-## 11. Technology Selection Principles
-
-New technologies should be evaluated against the following criteria:
-
-1. Compatibility with the existing architecture.
-2. Security and operational reliability.
-3. Local development feasibility.
-4. Resource consumption.
-5. Ease of integration.
-6. Maintainability.
-7. Open-source availability where practical.
-8. Suitability for future production deployment.
-
-Avoid introducing dependencies unless they solve a defined project requirement.
-
-## 12. Future Technology Considerations
-
-The following areas may be evaluated as the platform matures:
-
-- Authentication and authorization.
-- Secrets management.
-- Distributed task execution.
-- Event-driven investigation workflows.
-- Additional LLM providers.
-- Cloud infrastructure integrations.
-- Policy-based remediation approval.
-- Multi-cluster management.
-
-These are potential extensions, not current implementation commitments.
+| Embedded SQLite | `incidents.db` and `governance.db` operational persistence | Implemented |
+| Docker & Docker Compose | Multi-stage container images and full local stack composition | Implemented |
+| Helm (`infrastructure/helm/`) | Kubernetes Deployments, Services, Ingress, Probes, Secrets, Read-Only ClusterRole | Implemented |
+| GitHub Actions (`.github/workflows/ci.yml`) | Automated Go, Python, and Frontend CI verification | Implemented |
+| PostgreSQL | Optional multi-replica production relational store | Planned |
+| AWS EKS / Production TLS / OIDC | Cloud Kubernetes deployment, external KMS secrets, and SSO login | Planned |
 
 ---
 
 **Document ownership:** DevOps Intelligence Project  
-**Review policy:** Update when dependencies, technology choices, or implementation status change.
+**Review policy:** Update when dependencies, runtimes, or storage engines change.

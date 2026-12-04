@@ -1,466 +1,174 @@
 # DevOps Intelligence — Setup and Installation Guide
 
 **Document Type:** Installation Guide  
-**Version:** 1.0  
-**Status:** Initial Development Setup
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Updated for Unified Root `.env`, Lifecycle CLI, and Docker Packaging
 
 ---
 
 ## 1. Overview
 
-This guide explains how to set up DevOps Intelligence on a local development machine.
+This guide explains how to set up and run **DevOps Intelligence** locally on macOS (or Linux), either natively with the unified `Makefile` / `scripts/devctl.sh` CLI or with Docker Compose.
 
-The initial supported development environment is macOS on Apple Silicon.
+The platform runs three application services backed by a local LLM runtime:
 
-The platform consists of:
+- **Frontend (`frontend/`):** React 19 + TypeScript + Vite (`http://localhost:5175`)
+- **AI Agent Backend (`ai-agent/`):** Python 3.12 + FastAPI + LangGraph + ChromaDB + SQLite (`http://127.0.0.1:8000`)
+- **DevOps Engine (`devops-engine/`):** Go `1.26.4` + Kubernetes `client-go v0.35.1` + CI/CD & Telemetry clients (`http://127.0.0.1:8080`)
+- **Local LLM Runtime:** Ollama (`http://localhost:11434`) or OpenAI-compatible `llama.cpp` server (`http://127.0.0.1:8081`)
 
-- React frontend.
-- Python FastAPI backend.
-- Go DevOps Engine.
-- Ollama local LLM runtime.
-- Minikube Kubernetes cluster.
-
-PostgreSQL, ChromaDB, and the observability stack will be introduced in later development phases.
+---
 
 ## 2. Prerequisites
 
-### Hardware
-
-- Apple Silicon Mac recommended.
-- 16 GB unified memory recommended for the initial local model.
-- Sufficient disk space for dependencies, container images, and LLM models.
-
-### Required software
-
-| Software | Purpose |
+| Software | Requirement / Purpose |
 |---|---|
 | Git | Source control |
-| Node.js and npm | Frontend |
-| Python 3.12 | AI backend |
-| Go | DevOps Engine |
-| Ollama | Local AI inference |
-| kubectl | Kubernetes management |
-| Minikube | Local Kubernetes cluster |
-| Docker | Container workflows |
-| Helm | Kubernetes application packaging |
+| Node.js & npm | Frontend build & Vite dev server |
+| Python 3.12 | AI Agent virtual environment (`.venv`) |
+| Go `1.26+` | Go DevOps Engine |
+| Ollama or `llama.cpp` | Local LLM inference (`qwen3:4b` default) |
+| `kubectl` & Minikube | Optional — required only for live cluster inspection |
+| Docker & Helm | Optional — required for containerized/Helm workflows |
 
-Install compatible versions using their official installation instructions.
+---
 
-## 3. Clone the Repository
+## 3. Recommended Setup (`make` Lifecycle CLI)
 
-Clone the project repository:
+### 3.1 Clone & Initialize Root Configuration
 
 ```bash
 git clone https://github.com/akshayraina999/devops-intelligence.git
-```
-
-Navigate into the project:
-
-```bash
 cd devops-intelligence
-```
-
-Verify the project structure:
-
-```bash
-ls
-```
-
-Expected top-level directories:
-
-```text
-ai-agent/
-database/
-devops-engine/
-docs/
-frontend/
-infrastructure/
-scripts/
-```
-
-If the repository is not yet published, use the local project directory instead.
-
-## 4. Frontend Setup
-
-Navigate to the frontend:
-
-```bash
-cd frontend
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Start the development server:
-
-```bash
-npm run dev
-```
-
-Open the frontend:
-
-http://localhost:5175
-
-Build the application:
-
-```bash
-npm run build
-```
-
-Return to the project root:
-
-```bash
-cd ..
-```
-
-## 5. Python AI Backend Setup
-
-Navigate to the AI backend:
-
-```bash
-cd ai-agent
-```
-
-Create a Python virtual environment if one does not already exist:
-
-```bash
-python3.12 -m venv .venv
-```
-
-Activate it:
-
-```bash
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-Create the local environment configuration:
-
-```bash
 cp .env.example .env
 ```
 
-Review `.env` and configure the required values.
+Review `.env` at the repository root. Both `ai-agent` and `scripts/devctl.sh` read this single root `.env` file (`ai-agent/app/core/config.py` loads root `.env` with fallback to `ai-agent/.env`). Key settings:
 
-The initial configuration includes:
+| Variable | Default | Purpose |
+|---|---|---|
+| `LLM_PROVIDER` | `ollama` | `ollama` or `llamacpp` |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama API base URL |
+| `OLLAMA_MODEL` | `qwen3:4b` | Active Ollama model (can be switched live from UI) |
+| `LLAMACPP_BASE_URL` | `http://127.0.0.1:8081` | OpenAI-compatible `llama.cpp` server base URL |
+| `DEVOPS_ENGINE_URL` | `http://127.0.0.1:8080` | Go engine URL |
+| `GITLAB_TOKEN` / `GITHUB_TOKEN` | unset | Optional CI/CD tokens for private repos or GitHub job logs |
+| `PROMETHEUS_URL` / `LOKI_URL` / `GRAFANA_URL` / `OTEL_URL` | unset | Optional observability endpoints |
+| `REMEDIATION_EXECUTION_ENABLED` | `false` | Keeps all approved remediations dry-run unless explicitly enabled |
 
-- Application name and version.
-- Ollama base URL.
-- Ollama model name.
-- Allowed frontend origin.
-
-For the current local development setup, the frontend origin is:
-
-```text
-http://localhost:5175
-```
-
-The Ollama configuration uses:
-
-```text
-http://localhost:11434
-```
-
-Start FastAPI:
+### 3.2 Install Dependencies (`make setup`)
 
 ```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+make setup
 ```
 
-Verify:
+This creates `ai-agent/.venv` (Python 3.12), installs `requirements.txt`, installs `frontend/node_modules`, and verifies/downloads Go dependencies.
+
+### 3.3 Configure Local LLM
+
+**Option A — Ollama (default):**
 
 ```bash
-curl http://127.0.0.1:8000/health
-```
-
-Return to the project root:
-
-```bash
-cd ..
-```
-
-## 6. Ollama Setup
-
-Install Ollama using its official macOS installation instructions:
-
-https://ollama.com/download
-
-Verify the installation:
-
-```bash
-ollama --version
-```
-
-Ensure the Ollama service is running.
-
-Download the initial model:
-
-```bash
-ollama pull qwen3:8b
-```
-
-Verify the model:
-
-```bash
+ollama serve
+ollama pull qwen3:4b
 ollama list
 ```
 
-Test the model:
+**Option B — `llama.cpp` server:**
+
+Start `llama-server` on port `8081` (e.g., `llama-server -m <model.gguf> --port 8081`) and set `LLM_PROVIDER=llamacpp` in `.env`. Live model discovery and switching work in both the `AI Assistant` model bar and `Settings`.
+
+### 3.4 Run Precheck & Start Services
 
 ```bash
-ollama run qwen3:8b
+make precheck     # Checks Go, Python, Node, ports (8080/8000/5175), Docker/kubectl, and LLM
+make start        # Runs precheck and starts all 3 services in foreground
+# OR:
+make start-bg     # Starts detached in background (.dev-pids/ and .dev-logs/)
+make status       # Inspects running PIDs, health endpoints, and model runtime
+make logs         # Tails service logs (or: make logs SVC=ai-agent)
+make stop         # Stops background services
 ```
 
-Ask a simple question to confirm that inference works.
+Open `http://localhost:5175` in your browser.
 
-Exit the interactive session when finished.
+---
 
-Verify the Ollama API:
+## 4. Docker Compose Quick Start
 
 ```bash
-curl http://localhost:11434/api/tags
+cp infrastructure/docker/.env.example infrastructure/docker/.env
+make docker-up
 ```
 
-The Python backend uses Ollama for local model inference.
+See [infrastructure/docker/README.md](../../infrastructure/docker/README.md) and [infrastructure/helm/devops-intelligence/values.yaml](../../infrastructure/helm/devops-intelligence/values.yaml) for container and Helm deployment configuration.
 
-## 7. Go DevOps Engine Setup
+---
 
-Navigate to the Go engine:
+## 5. Manual Component Setup (Alternative)
+
+If you prefer running each service in separate terminals:
 
 ```bash
+# Terminal 1 — Go DevOps Engine
 cd devops-engine
-```
-
-Verify Go:
-
-```bash
-go version
-```
-
-Download dependencies:
-
-```bash
 go mod download
-```
-
-Verify dependencies and source code:
-
-```bash
-go mod tidy
-go test ./...
-```
-
-Start the API server:
-
-```bash
 go run ./cmd/server
-```
 
-Verify the API:
+# Terminal 2 — Python AI Backend
+cd ai-agent
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
-```bash
-curl http://127.0.0.1:8080/health
-```
-
-Return to the project root:
-
-```bash
-cd ..
-```
-
-## 8. Kubernetes Setup
-
-Install kubectl and Minikube using their official installation instructions.
-
-Verify kubectl:
-
-```bash
-kubectl version --client
-```
-
-Verify Minikube:
-
-```bash
-minikube version
-```
-
-Start the local cluster:
-
-```bash
-minikube start
-```
-
-Check cluster status:
-
-```bash
-minikube status
-```
-
-Check the active context:
-
-```bash
-kubectl config current-context
-```
-
-Check node readiness:
-
-```bash
-kubectl get nodes
-```
-
-The local development cluster should be accessible through the `minikube` context.
-
-The Go DevOps Engine reads Kubernetes contexts from the user's kubeconfig.
-
-## 9. Helm Setup
-
-Install Helm using its official installation instructions:
-
-https://helm.sh/docs/intro/install/
-
-Verify:
-
-```bash
-helm version
-```
-
-Helm will be used in later phases to package and deploy DevOps Intelligence.
-
-## 10. Running the Complete Application
-
-Start each service in a separate terminal.
-
-### Terminal 1 — Ollama
-
-Ensure Ollama is running and the `qwen3:8b` model is available.
-
-### Terminal 2 — FastAPI
-
-```bash
-cd ~/Workspace/devops-intelligence/ai-agent
-
-source .venv/bin/activate
-
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-### Terminal 3 — Go DevOps Engine
-
-```bash
-cd ~/Workspace/devops-intelligence/devops-engine
-
-go run ./cmd/server
-```
-
-### Terminal 4 — React Frontend
-
-```bash
-cd ~/Workspace/devops-intelligence/frontend
-
+# Terminal 3 — React Frontend
+cd frontend
+npm install
 npm run dev
 ```
 
-Open:
+---
 
-http://localhost:5175
+## 6. Verification & Tests
 
-## 11. Service Verification
-
-Verify the following endpoints:
-
-| Component | Verification |
-|---|---|
-| Frontend | http://localhost:5175 |
-| FastAPI | `curl http://127.0.0.1:8000/health` |
-| Go Engine | `curl http://127.0.0.1:8080/health` |
-| Ollama | `curl http://localhost:11434/api/tags` |
-| Kubernetes | `kubectl get nodes` |
-
-Verify Kubernetes integration through the Go API:
+Run the full automated suite from the repository root:
 
 ```bash
-curl http://127.0.0.1:8080/api/v1/clusters/contexts
+make test
 ```
 
-Then verify resource inspection:
+Or run per-component checks:
 
 ```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/nodes
+# Go DevOps Engine
+cd devops-engine && go test -count=1 ./... && go vet ./... && go build ./...
+
+# Python AI Agent
+cd ai-agent && .venv/bin/python -m unittest discover -s tests -v
+
+# Frontend TypeScript & Vite build
+cd frontend && ./node_modules/.bin/tsc --noEmit && npm run build
 ```
 
-A successful response confirms that the Go Engine can retrieve node information from the selected context.
-
-## 12. Environment and Security Notes
-
-- Never commit `.env` files.
-- Never commit kubeconfig files.
-- Never commit credentials or access tokens.
-- Keep local services bound to loopback interfaces during development.
-- Do not expose local development APIs publicly.
-- Do not pass Kubernetes credentials or Secret values to Ollama.
-- Use read-only Kubernetes permissions for infrastructure inspection.
-- Do not enable infrastructure-changing operations.
-
-## 13. Troubleshooting
-
-### Port already in use
-
-Check which process is using the port:
+Quick API health checks:
 
 ```bash
-lsof -i :8000
-lsof -i :8080
-lsof -i :5175
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/api/v1/ai/health
+curl -fsS http://127.0.0.1:8080/api/v1/clusters/contexts
 ```
 
-Resolve the port conflict or configure a different port consistently across the relevant services.
+---
 
-### Python dependency problems
+## 7. Security & Troubleshooting Notes
 
-Activate the virtual environment and reinstall dependencies:
-
-```bash
-cd ai-agent
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### Go dependency problems
-
-```bash
-cd devops-engine
-go mod tidy
-go test ./...
-```
-
-### Ollama unavailable
-
-```bash
-ollama list
-curl http://localhost:11434/api/tags
-```
-
-Ensure the Ollama application or service is running.
-
-### Kubernetes unavailable
-
-```bash
-minikube status
-kubectl config get-contexts
-kubectl get nodes
-```
-
-Ensure the selected context points to a reachable cluster.
+- Never commit `.env`, `ai-agent/.data/`, `ai-agent/.chroma/`, or `.dev-logs/` (already excluded in `.gitignore`).
+- Keep `REMEDIATION_EXECUTION_ENABLED=false` unless testing gated allowlisted cluster execution intentionally.
+- If `lsof -i :8000`, `:8080`, or `:5175` reports ports already in use, stop existing background processes with `make stop` (or `make destroy` to clean `.dev-pids/` and `.dev-logs/`).
 
 ---
 
 **Document ownership:** DevOps Intelligence Project  
-**Review policy:** Update when installation requirements or local development procedures change.
+**Review policy:** Update when startup tooling, configuration variables, or prerequisites change.

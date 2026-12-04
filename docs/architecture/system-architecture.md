@@ -1,350 +1,142 @@
 # DevOps Intelligence — System Architecture
 
 **Document Type:** Technical Architecture Document  
-**Version:** 1.0  
-**Status:** Initial architecture specification
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Updated to Reflect Implemented Architecture (Phases 1–3, 5–8, 10 Complete; Phases 4, 9, 11 Partial)
 
 ---
 
 ## 1. Overview
 
-DevOps Intelligence follows a modular architecture consisting of three primary application layers:
+DevOps Intelligence uses a three-layer architecture separating user interaction, AI reasoning, and infrastructure access:
 
-1. Frontend — user interface and interaction.
-2. AI Backend — intelligence, reasoning, and workflow orchestration.
-3. DevOps Engine — infrastructure data collection and external integrations.
+1. **Frontend (`frontend/`)** — React + TypeScript SRE workbench (`Overview`, `AI Assistant`, `Kubernetes`, `Deployments`, `Infrastructure`, `Monitoring`, `Incidents`, `Automation`, `Settings`) with Light/Dark matte graphite themes and eye-level `InlineAiAnalysis`.
+2. **AI Backend (`ai-agent/`)** — Python FastAPI service with LangGraph orchestration (`app/agent/graph.py`, `app/advanced/engine.py`), ChromaDB Repository RAG, SQLite incident correlation (`incidents.db`), and human-approved remediation & audit persistence (`governance.db`).
+3. **DevOps Engine (`devops-engine/`)** — Go REST API (`net/http`) integrating Kubernetes `client-go v0.35.1`, GitLab & GitHub Actions CI/CD clients, and Prometheus, Loki, Grafana, and OpenTelemetry observability integrations.
 
-Supporting services provide model inference, persistence, semantic retrieval, metrics, logging, and tracing.
+This separation keeps kubeconfig credentials, external API tokens, and Secret redaction cleanly outside the LLM context while enabling evidence-grounded investigations.
 
-The architecture separates AI reasoning from infrastructure access. This makes the system easier to maintain, test, secure, and extend.
+---
 
 ## 2. High-Level Architecture
 
 ```text
-                     DEVOPS ENGINEER
-                            |
-                            v
-                 +----------------------+
-                 |    React Frontend    |
-                 |                      |
-                 |  Overview Dashboard  |
-                 |  AI Assistant        |
-                 |  Cluster Explorer    |
-                 |  Repository Explorer |
-                 |  CI/CD Pipelines     |
-                 |  Observability       |
-                 |  Incident Center     |
-                 +----------+-----------+
-                            |
-                       HTTP / REST
-                            |
-              +-------------+-------------+
-              |                           |
-              v                           v
-    +---------------------+     +---------------------+
-    |    Python Backend   |     |   Go DevOps Engine  |
-    |                     |     |                     |
-    |      FastAPI        |     |      Go REST API    |
-    |      LangGraph      |---->|      client-go      |
-    |      AI Workflows   |     |                     |
-    |      RAG            |     | Kubernetes          |
-    +----------+----------+     | GitLab (planned)     |
-               |                | Prometheus (planned) |
-               |                +---------------------+
-               |
-       +-------+--------+
-       |                |
-       v                v
- +-----------+    +-------------+
- |  Ollama   |    |  ChromaDB   |
- |           |    |             |
- | qwen3:8b  |    | Vector RAG  |
- +-----------+    +-------------+
+                       DEVOPS / SRE ENGINEER
+                                 |
+                                 v
+               +-----------------------------------+
+               |     React + TypeScript Frontend   |
+               |         (Vite · port 5175)        |
+               |                                   |
+               | Overview · AI Assistant (Copilot) |
+               | Kubernetes · CI/CD · Repo RAG     |
+               | Monitoring · Incidents · Studio   |
+               +-----------------+-----------------+
+                                 |
+                    HTTP / REST & SSE (`/ai-api`, `/devops-api`)
+                                 |
+             +-------------------+-------------------+
+             |                                       |
+             v                                       v
++---------------------------+         +---------------------------+
+|   Python Backend (:8000)  |         |  Go DevOps Engine (:8080) |
+|                           |  HTTP   |                           |
+| - FastAPI & Pydantic      |-------->| - K8s client-go v0.35.1   |
+| - LangGraph Workflows     |         | - Contexts, Pods, Logs,   |
+| - SSE Streaming + <think> |         |   Workloads, Metrics,     |
+| - ChromaDB Repository RAG |         |   Topology                |
+| - Incident Correlator     |         | - GitLab & GitHub Actions |
+| - Governance & RBAC       |         | - Prom / Loki / Graf/OTel |
++-------------+-------------+         +---------------------------+
+              |
+      +-------+-------+
+      |               |
+      v               v
++-----------+   +----------------------------+
+| Ollama /  |   | Embedded Local Stores      |
+| llama.cpp |   | - ai-agent/.chroma/        |
+| qwen3:4b  |   | - ai-agent/.data/incidents |
++-----------+   | - ai-agent/.data/governance|
+                +----------------------------+
 
-       PostgreSQL — Application Persistence (planned)
-
-       Observability:
-       Prometheus | Grafana | Loki | OpenTelemetry
+Planned Production Extensions: PostgreSQL (multi-replica scale) · OIDC/SSO · TLS · Live EKS
 ```
 
-This represents the intended architecture. Components marked planned will be integrated in later development phases.
+---
 
-## 3. Frontend Layer
+## 3. Frontend Layer (`frontend/`)
 
-**Technology:** React + TypeScript + Vite
-
-The frontend is responsible for user interaction and displaying operational information.
-
-### Main modules
-
-| Module | Responsibility |
-|---|---|
-| Overview | Overall platform and integration status |
-| AI Assistant | Natural-language investigation interface |
-| Cluster Explorer | Kubernetes resource inspection |
-| Repository Explorer | Repository and configuration analysis |
-| CI/CD Pipelines | Pipeline and job investigation |
-| Observability | Metrics, logs, and traces |
-| Incident Center | Incident investigation and history |
-| Settings | Application and integration configuration |
+**Technology:** React 19 + TypeScript + Vite 8
 
-### Global cluster selection
+### Implemented Workspace Views
 
-A global cluster selector will be available in the application header.
+| Module | Component | Responsibility |
+|---|---|---|
+| Overview | `App.tsx` | Cluster metrics, 2-column cluster/platform runtime summary, and workspace navigation matrix |
+| AI Assistant | `AiAssistant.tsx`, `MarkdownCodeBlock.tsx` | SSE copilot with 4-layer separation (`Executed read-only checks`, `AI explanation`, `Suggested · Not executed`, `Warnings & risks`), `<think>` reasoning, follow-ups, live model switcher, local session history |
+| Inline Eye-Level Analysis | `InlineAiAnalysis.tsx` | Scrollable embedded AI frame triggered inside Kubernetes Pods, CI/CD Pipelines/Jobs, Repo Explorer, Monitoring, and Incident Center |
+| Kubernetes | `ClusterExplorer.tsx`, `PodInspectorPanel.tsx` | Contexts, namespaces, nodes, pods, Deployments/ReplicaSets/StatefulSets, resource allocation bars, events, logs, and inline pod diagnosis |
+| Deployments | `CicdPipelines.tsx` | GitLab & GitHub Actions URL/project lookup, recurring failure detection, job log inspection, and inline pipeline/job AI diagnosis |
+| Infrastructure | `RepositoryExplorer.tsx` | Local repository indexing, file/type filtering, ChromaDB semantic search, and inline code/IaC Q&A |
+| Monitoring | `ObservabilityHub.tsx` | Service health matrix, PromQL metrics & sparklines, Loki LogQL logs, OpenTelemetry trace span waterfall drawer, Grafana links |
+| Incidents | `IncidentCenter.tsx` | Cross-signal incident correlation scan, severity/status lifecycle, timeline notes, AI hypotheses, inline investigation |
+| Automation & Governance | `AgentStudio.tsx` | Multi-step LangGraph investigations, dependency topology map, historical comparison, allowlisted remediation queue & audit log |
+| Settings | `SettingsView.tsx` | Runtime endpoint health, live LLM switcher (`Ollama` / `llama.cpp`), Light/Dark theme toggle, security policy summary |
 
-It will:
+### Global Cluster Selection & Theme Persistence
 
-- List all configured Kubernetes contexts.
-- Display connectivity status.
-- Allow users to select a target context.
-- Keep unavailable contexts visible.
-- Persist the application selection independently of kubeconfig.
-- Ensure every Kubernetes request targets the explicitly selected context.
+- The header houses a global Kubernetes context selector (`App.tsx`) that persists target selection in application state and targets contexts explicitly via Go API paths without mutating `~/.kube/config`.
+- Dual Light/Dark matte graphite themes (`tokens.css`) synchronize via `data-theme` and `localStorage("devops_intelligence_theme")` with pre-paint resolution in `frontend/index.html`.
 
-The frontend must never communicate directly with Kubernetes using credentials.
+---
 
-## 4. Python AI Backend
+## 4. Python AI Backend (`ai-agent/`)
 
-**Technology:** Python + FastAPI + LangGraph
+**Technology:** Python 3.12 + FastAPI + LangGraph (`app/agent/graph.py`, `app/advanced/engine.py`)
 
-The Python backend is responsible for AI-related operations and investigation orchestration.
+### Key Responsibilities
 
-### Responsibilities
+- **Chat & SSE Streaming (`/api/v1/ai/chat`, `/api/v1/ai/chat/stream`):** Emits `metadata` (intent, `investigation_steps`, `sources`), `thinking`, `chunk`, and `done` events.
+- **Deterministic Intent & Evidence Graph (`app/agent/graph.py`):** Routes queries across `classify_intent` → `gather_context` → `build_prompt` → `generate_response`. Explicit CI/CD targets (`cicd_project`, `pipeline_id`, `cicd_job_id`) lock intent to `iac_or_cicd`.
+- **Multi-Step Workflow Engine (`app/advanced/engine.py`):** Coordinates scope resolution, dependency blast-radius mapping, historical comparison, synthesis, and remediation proposals.
+- **Repository RAG (`app/rag/`):** Parses K8s YAML, Helm, Terraform, Dockerfiles, and source files into ChromaDB `PersistentClient` (`ai-agent/.chroma/`) with regex Secret redaction and `local:hash-384` (or optional Ollama) embeddings.
+- **Incident Correlator (`app/incidents/`):** Groups Kubernetes, Observability, and CI/CD signals into SQLite (`incidents.db`), auto-reopening resolved groups on recurring failures.
+- **Security & Governance (`app/core/security.py`, `app/advanced/remediation.py`):** Enforces Bearer RBAC (`viewer`, `operator`, `admin`), per-IP rate limiting, request body limits, dry-run command previews, and explicit approval before allowlisted `kubectl` actions when `REMEDIATION_EXECUTION_ENABLED=true` (`false` by default).
 
-- Handle AI Assistant requests.
-- Validate user questions and investigation scope.
-- Determine which operational data is required.
-- Orchestrate investigation steps.
-- Call approved DevOps tools.
-- Communicate with Ollama.
-- Retrieve relevant repository/documentation information.
-- Analyze evidence and generate findings.
-- Return structured investigation results.
+---
 
-### LangGraph
+## 5. Go DevOps Engine (`devops-engine/`)
 
-LangGraph will coordinate multi-step workflows.
+**Technology:** Go `1.26.4` + `k8s.io/client-go v0.35.1`
 
-For example, a Kubernetes investigation may follow this sequence:
+### Implemented Integrations
 
-```text
-User Question
-     |
-     v
-Understand Intent
-     |
-     v
-Identify Target Cluster
-     |
-     v
-Determine Required Evidence
-     |
-     v
-Retrieve Kubernetes Resources
-     |
-     v
-Retrieve Events and Logs
-     |
-     v
-Analyze Evidence
-     |
-     v
-Generate Findings
-     |
-     v
-Recommend Next Steps
-```
+- **Kubernetes Inspector:** Context discovery (`/clusters/contexts`, `/clusters/status`), connection checks, nodes, namespaces, pods, pod detail & container logs (`/logs`), events, Deployments/ReplicaSets/StatefulSets/Workloads (`/workloads`), node/pod CPU & memory metrics (`/resources`), and service dependency topology (`/topology`). *(Note: `DaemonSets` and standalone `Endpoints` inspection remain pending.)*
+- **CI/CD Client (`internal/cicd/client.go`):** GitLab REST API and GitHub Actions REST API with URL normalization, recurring failure aggregation, and Secret-redacted job logs.
+- **Observability Client (`internal/observability/client.go`):** Prometheus PromQL + alerts, Loki LogQL, Grafana dashboards, and OpenTelemetry/Tempo trace spans with graceful unconfigured/degraded fallback.
+- **Security Middleware (`internal/security/middleware.go`):** Optional Bearer RBAC tokens and per-IP rate limiting.
 
-The actual workflow will depend on the user's question and available integrations.
+---
 
-## 5. Go DevOps Engine
+## 6. Local LLM & Persistence Layers
 
-**Technology:** Go + Kubernetes client-go
+- **LLM Runtimes (`ai-agent/app/services/ollama.py`):** Supports Ollama (`/api/chat`, `/api/tags`) and OpenAI-compatible `llama.cpp` (`/v1/chat/completions`, `/v1/models`), defaulting to `qwen3:4b` with live runtime model switching written to root `.env`.
+- **Embedded Persistence:**
+  - `ai-agent/.chroma/` — ChromaDB vector index and `chroma.sqlite3` metadata.
+  - `ai-agent/.data/incidents.db` — SQLite incident groups, correlated signals, hypotheses, and timeline notes.
+  - `ai-agent/.data/governance.db` — SQLite workflow runs, remediation queue state, and immutable audit entries.
+- **Planned Scale Persistence:** PostgreSQL (`database/`) for multi-replica production deployments.
 
-The Go engine is responsible for retrieving operational data from infrastructure platforms.
+---
 
-It provides a controlled API layer between the application and external DevOps systems.
+## 7. Packaging & Deployment Architecture
 
-### Kubernetes responsibilities
-
-- Discover kubeconfig contexts.
-- Check API server connectivity.
-- Retrieve Kubernetes version information.
-- List nodes.
-- List namespaces.
-- List pods.
-- List events.
-- Inspect deployments and other workloads in future phases.
-
-### Future integrations
-
-- GitLab pipeline APIs
-- Prometheus queries
-- Additional infrastructure providers
-- Cloud platform APIs
-
-### Context isolation
-
-Every Kubernetes request must explicitly specify the target context.
-
-The engine must construct a Kubernetes client for the requested context without modifying the user's active kubectl context.
-
-### Read-only behavior
-
-The initial engine will only perform inspection operations.
-
-No Kubernetes resource mutation or destructive operation will be exposed.
-
-## 6. LLM and AI Runtime
-
-**Technology:** Ollama  
-**Initial Model:** qwen3:8b
-
-Ollama provides local model inference.
-
-The Python backend communicates with Ollama using its HTTP API.
-
-Responsibilities:
-
-- Generate AI responses.
-- Interpret retrieved operational evidence.
-- Explain possible root causes.
-- Generate investigation summaries.
-- Recommend diagnostic steps.
-
-The model must receive sanitized operational information only.
-
-Credentials, tokens, private keys, and raw secrets must never be passed to the model.
-
-## 7. Data and Persistence Layer
-
-### PostgreSQL
-
-Planned responsibilities:
-
-- Investigation history
-- Application settings
-- Integration metadata
-- User information when authentication is introduced
-- Audit records
-
-### ChromaDB
-
-Planned responsibilities:
-
-- Repository document embeddings
-- Documentation indexing
-- Semantic search
-- Retrieval of relevant source-code and configuration sections
-
-The original repository remains the source of truth. ChromaDB is an indexed retrieval layer.
-
-## 8. Observability Stack
-
-The following components will support future operational intelligence.
-
-| Component | Responsibility |
-|---|---|
-| Prometheus | Metrics collection and querying |
-| Grafana | Metrics dashboards |
-| Loki | Centralized log storage and querying |
-| OpenTelemetry | Trace instrumentation and collection |
-
-The AI backend will eventually correlate these data sources to investigate incidents.
-
-For example:
-
-- Prometheus identifies increased latency.
-- Loki provides related application errors.
-- OpenTelemetry identifies slow service dependencies.
-- Kubernetes events provide deployment or scheduling context.
-
-The platform can combine this evidence into a single investigation.
-
-## 9. Application Communication
-
-### Frontend to Go Engine
-
-Used for direct Kubernetes resource exploration.
-
-Example:
-
-```http
-GET /api/v1/clusters/minikube/pods
-```
-
-### Frontend to Python Backend
-
-Used for AI Assistant requests.
-
-Example:
-
-```http
-POST /api/v1/ai/chat
-```
-
-### Python Backend to Go Engine
-
-Used by AI investigation workflows to retrieve infrastructure evidence.
-
-The Python backend should call documented Go APIs rather than independently implementing Kubernetes access.
-
-### Python Backend to Ollama
-
-Used for local model inference.
-
-Example:
-
-```http
-POST /api/chat
-```
-
-### Backend to databases
-
-PostgreSQL and ChromaDB will be accessed through backend services, never directly from the browser.
-
-## 10. Local Development Architecture
-
-Current local service endpoints:
-
-| Service | Endpoint |
-|---|---|
-| React frontend | http://localhost:5175 |
-| FastAPI backend | http://127.0.0.1:8000 |
-| Go DevOps engine | http://127.0.0.1:8080 |
-| Ollama | http://localhost:11434 |
-
-The frontend port reflects the currently observed development setup. Actual ports should remain configurable.
-
-## 11. Deployment Architecture
-
-Development will initially run through local processes and services.
-
-The planned deployment progression is:
-
-1. Run and test services locally.
-2. Containerize individual application components.
-3. Create Docker images.
-4. Package services using Helm.
-5. Deploy to local Minikube.
-6. Validate application networking, configuration, and persistence.
-7. Consider deployment to AWS EKS or another Kubernetes environment.
-
-Cloud deployment is a later milestone and is not required for the initial local development workflow.
-
-## 12. Architecture Principles
-
-1. Separation of concerns between frontend, AI, and infrastructure access.
-2. Evidence-driven AI responses.
-3. Explicit cluster and namespace context.
-4. Read-only infrastructure access initially.
-5. No secrets in model prompts or frontend responses.
-6. Stable, versioned APIs between components.
-7. Incremental integration of supporting services.
-8. Independent testing of each application layer.
-9. Human approval for future infrastructure-changing operations.
+- **Native Lifecycle CLI:** `Makefile` + `scripts/devctl.sh` manage `setup`, `precheck`, `start`, `start-bg`, `stop`, `status`, `logs`, `destroy`, and `test`.
+- **Containers:** Multi-stage Dockerfiles in `frontend/Dockerfile`, `ai-agent/Dockerfile`, and `devops-engine/Dockerfile` orchestrated by `infrastructure/docker/docker-compose.yml`.
+- **Kubernetes / Helm:** `infrastructure/helm/devops-intelligence/` provides Deployments, Services, Ingress, Secrets template, probes, resource limits, and a read-only `ClusterRole` (`serviceaccount-rbac.yaml`). Live in-cluster Minikube verification and EKS production hardening (TLS, NetworkPolicies, external KMS/OIDC) remain planned.
 
 ---
 
 **Document ownership:** DevOps Intelligence Project  
-**Review policy:** Update when major architectural decisions change.
+**Review policy:** Update whenever architectural layers, data stores, or service boundaries change.

@@ -1,349 +1,88 @@
 # DevOps Intelligence — Project Workflow
 
 **Document Type:** Application Workflow Specification  
-**Version:** 1.0  
-**Status:** Initial specification
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Updated for Implemented LangGraph, Inline Copilot & Governance Workflows
 
 ---
 
 ## 1. Overview
 
-DevOps Intelligence follows an evidence-driven investigation workflow.
+DevOps Intelligence executes an evidence-first workflow across both its full-page **AI Assistant** and contextual **Inline AI Analysis** panels (`ClusterExplorer`, `CicdPipelines`, `RepositoryExplorer`, `ObservabilityHub`, and `IncidentCenter`).
 
-When a user reports an infrastructure or application issue, the platform identifies the investigation scope, retrieves relevant operational data, analyzes the evidence, and presents findings with recommended next steps.
+Every investigation distinguishes strictly between four layers in the UI:
 
-The platform must distinguish between:
+1. **Executed read-only checks** — live backend checks and sources retrieved before inference (`Executed (read-only)`).
+2. **Explanations & structured diagnosis** — model reasoning and synthesis grounded in the collected context.
+3. **Suggested commands** — syntax-highlighted terminal blocks explicitly badged `Suggested · Not executed` (never auto-run), plus `Mutating · Verify impact` risk badges when mutating flags are present.
+4. **Warnings & potential risks** — highlighted warning callouts for missing logs, unverified hypotheses, or operational impact.
 
-- Observed facts.
-- AI-generated interpretations.
-- Potential root causes.
-- Recommended actions.
-- Actions that have actually been executed.
+---
 
-The initial implementation is read-only.
-
-## 2. Primary Investigation Workflow
+## 2. Primary LangGraph Investigation Flow (`app/agent/graph.py`)
 
 ```mermaid
 flowchart TD
-    A["User submits a question"] --> B["Frontend sends API request"]
-    B --> C["Backend validates request"]
-    C --> D["Identify investigation intent"]
-    D --> E["Resolve target cluster and scope"]
-    E --> F["Determine required evidence"]
-    F --> G["Collect operational data"]
-    G --> H["Validate and organize evidence"]
-    H --> I["AI analyzes evidence"]
-    I --> J["Generate findings and recommendations"]
-    J --> K["Return structured response"]
-    K --> L["Frontend displays investigation"]
+    A["User submits question or clicks inline Investigate"] --> B["Frontend streams POST /api/v1/ai/chat/stream"]
+    B --> C["classify_intent node (deterministic routing + explicit target lock)"]
+    C --> D["gather_context node (Go Engine K8s/CI-CD/Obs + ChromaDB RAG + SQLite Incidents)"]
+    D --> E["Backend emits SSE metadata (actual execution steps & sources)"]
+    E --> F["build_prompt node injects sanitized evidence & constraints"]
+    F --> G["generate_response streams Ollama / llama.cpp (<think> + chunks)"]
+    G --> H["Frontend separates executed checks, prose, suggested commands & warnings"]
 ```
 
-This is the intended workflow. LangGraph orchestration and several evidence integrations will be implemented incrementally.
+---
 
-## 3. User Request Processing
+## 3. Intent & Target Resolution
 
-The investigation begins when a user submits a natural-language question.
+- **Explicit Target Scoping:** Selecting a Kubernetes context in the topbar, opening a Pod/Service/Incident/Pipeline/Repository item, or triggering inline analysis passes structured targets (`kubernetes_context`, `namespace`, `pod_name`, `cicd_provider`, `cicd_project`, `pipeline_id`, `cicd_job_id`, `repo_id`, `observability_service`, `trace_id`, `incident_id`).
+- **CI/CD Scoping Guardrail:** When a CI/CD target (`cicd_project`, `pipeline_id`, `cicd_job_id`) is active without Kubernetes pod targets, intent locks to `iac_or_cicd` and repository RAG filters matching project names so unrelated cluster pods are never blamed for pipeline failures.
+- **Context Isolation:** The Go DevOps Engine builds isolated clients per requested context without mutating `~/.kube/config`.
 
-Example:
+---
 
-> Why is my payment-service pod in CrashLoopBackOff?
+## 4. Implemented Evidence Sources
 
-The frontend sends the request to the Python backend.
+| Domain | Implemented Read-Only Data Collected | Remaining Future Scope |
+|---|---|---|
+| Kubernetes (`devops-engine`) | Cluster connectivity, nodes, namespaces, pods, pod details, container logs (current & previous), events, Deployments, ReplicaSets, StatefulSets, CPU/memory requests & limits, service topology | `DaemonSets`, standalone `Endpoints` |
+| CI/CD (`internal/cicd`) | GitLab & GitHub Actions pipelines, stages, recurring failure patterns, failed job logs (redacted) | Unauthenticated GitHub Actions job logs (blocked by GitHub API auth rules) |
+| Repository RAG (`app/rag`) | Chunked Terraform, Helm, K8s YAML, Dockerfiles, and code with file/line citations & Secret redaction | Live remote Git webhook auto-sync |
+| Observability (`internal/observability`) | Prometheus PromQL series & alerts, Loki LogQL entries, Grafana dashboard links, OpenTelemetry/Tempo traces & spans | Automated alert webhook ingestion |
+| Incidents (`incidents.db`) | Multi-signal failure correlation, auto-reopen on repeat symptoms, user notes, hypotheses | External PagerDuty/Opsgenie sync |
 
-The backend validates:
+---
 
-- User question.
-- Selected Kubernetes context.
-- Namespace, if provided.
-- Investigation scope.
-- Available integrations.
+## 5. Multi-Step Investigation & Human-Approved Remediation (`AgentStudio`)
 
-Invalid or incomplete requests should receive clear error responses.
-
-## 4. Intent Identification
-
-The AI backend determines the type of investigation required.
-
-Examples:
-
-| User Question | Investigation Type |
-|---|---|
-| Why is my pod restarting? | Kubernetes troubleshooting |
-| Why is my deployment unavailable? | Deployment health |
-| Why did my pipeline fail? | CI/CD investigation |
-| Why is API latency increasing? | Observability investigation |
-| What changed in this repository? | Repository analysis |
-| What caused this incident? | Incident investigation |
-
-The system should identify the relevant tools before collecting evidence.
-
-## 5. Target and Context Resolution
-
-Infrastructure investigations require an explicit target.
-
-For Kubernetes, the target includes:
-
-- Cluster context.
-- Namespace.
-- Resource type.
-- Resource name, when known.
-
-The application must use the selected context rather than assuming the current kubectl context.
-
-If a target cannot be determined, the platform should request clarification rather than silently inspecting an unintended cluster.
-
-## 6. Evidence Collection
-
-The Go DevOps Engine provides infrastructure information to the AI backend.
-
-### Kubernetes evidence
-
-Initial supported inspection capabilities:
-
-- Cluster connectivity.
-- Kubernetes version.
-- Nodes.
-- Namespaces.
-- Pods.
-- Events.
-
-Future evidence sources:
-
-- Deployments.
-- ReplicaSets.
-- StatefulSets.
-- DaemonSets.
-- Services.
-- Endpoints.
-- Container logs.
-- Resource utilization.
-- Pod conditions and scheduling information.
-
-### CI/CD evidence
-
-Planned sources:
-
-- Pipeline status.
-- Job status.
-- Job logs.
-- Failed stages.
-- Recent commits.
-- Pipeline configuration.
-
-### Observability evidence
-
-Planned sources:
-
-- Prometheus metrics.
-- Loki logs.
-- OpenTelemetry traces.
-- Service health indicators.
-- Error rates and latency.
-
-### Repository evidence
-
-Planned sources:
-
-- Source code.
-- Dockerfiles.
-- Kubernetes manifests.
-- Helm charts.
-- Terraform configuration.
-- CI/CD configuration.
-- Project documentation.
-
-## 7. Evidence Validation
-
-Before AI analysis, collected data should be checked for:
-
-- Successful API retrieval.
-- Missing or incomplete information.
-- Resource timestamps.
-- Target context and namespace.
-- Data freshness.
-- Source identification.
-
-The platform must not treat missing data as proof that a resource or issue does not exist.
-
-If an integration is unavailable, the response must identify that limitation.
-
-## 8. AI Analysis
-
-The AI backend receives the validated evidence and the user's question.
-
-The model should:
-
-1. Summarize the observed state.
-2. Identify relevant symptoms.
-3. Correlate available evidence.
-4. Identify likely root causes.
-5. Explain the reasoning.
-6. Highlight missing evidence.
-7. Recommend diagnostic or corrective next steps.
-
-### Example
-
-Question:
-
-> Why is my payment-service pod restarting?
-
-Collected evidence:
-
-- Pod phase: Running.
-- Container restart count: 8.
-- Last termination reason: OOMKilled.
-- Memory limit: 512 MiB.
-- Recent memory usage: Not yet available.
-
-Possible analysis:
-
-The container has restarted repeatedly and its previous termination reason was OOMKilled. This indicates that the container exceeded its available memory limit.
-
-The platform should distinguish this confirmed termination reason from any unverified explanation for why memory consumption increased.
-
-## 9. Investigation Response
-
-The frontend should display investigation results in a structured format.
-
-Recommended response sections:
-
-### Investigation Summary
-
-A short description of the issue.
-
-### Observed Evidence
-
-Facts retrieved from actual integrations.
-
-### Likely Root Cause
-
-An explanation supported by the collected evidence.
-
-### Impact
-
-Known or potential impact on workloads and services.
-
-### Recommended Actions
-
-Diagnostic steps and potential corrective actions.
-
-### Evidence Sources
-
-The API, resource, log, metric, event, or repository reference supporting each finding.
-
-### Confidence and Limitations
-
-Explain uncertainty and missing information. Avoid presenting an unsupported confidence score.
-
-## 10. Kubernetes Resource Exploration Workflow
-
-The Cluster Explorer will use the Go API directly for resource inspection.
+For deeper workflows in **Automation (`AgentStudio.tsx`)**:
 
 ```mermaid
 flowchart TD
-    A["Open Cluster Explorer"] --> B["Retrieve Kubernetes contexts"]
-    B --> C["Select context"]
-    C --> D["Check API connectivity"]
-    D --> E["Load cluster resources"]
-    E --> F["Select namespace"]
-    F --> G["Inspect nodes, pods or events"]
-    G --> H["Display resource details"]
+    A["Trigger Multi-Step Investigation (app/advanced/engine.py)"] --> B["Scope Resolution & Service Dependency Map"]
+    B --> C["Historical Incident Comparison & Blast Radius"]
+    C --> D["Generate Dry-Run Remediation Proposal (allowlisted kubectl only)"]
+    D --> E["Risk Classification & Impact Preview"]
+    E --> F{"Explicit Human Approval"}
+    F -->|Reject| G["Recorded in governance.db Audit Log"]
+    F -->|Approve| H{"REMEDIATION_EXECUTION_ENABLED?"}
+    H -->|false default| I["Dry-Run Preview Verified & Audited"]
+    H -->|true| J["Execute Allowlisted Action + Verify & Audit Result"]
 ```
 
-The frontend should clearly display the selected cluster and namespace.
+- All remediation actions remain dry-run when `REMEDIATION_EXECUTION_ENABLED=false` (the default).
+- Every proposal, approval/rejection, dry-run preview, or gated execution is logged permanently in `ai-agent/.data/governance.db`.
 
-## 11. AI Assistant Workflow
+---
 
-The AI Assistant will support both general DevOps questions and evidence-backed investigations.
+## 6. Error & Unavailable Integration Handling
 
-For general questions, the backend may answer using its model and available knowledge.
-
-For infrastructure questions, it must retrieve operational evidence before making claims about the user's actual environment.
-
-The system should not invent:
-
-- Pod status.
-- Deployment state.
-- Pipeline results.
-- Metric values.
-- Log entries.
-- Incident details.
-
-## 12. Error Handling
-
-The application must handle:
-
-| Failure | Expected Behavior |
-|---|---|
-| Kubernetes API unavailable | Report connection failure |
-| Invalid context | Report invalid target |
-| Authentication failure | Report access problem |
-| Missing resource | Report resource not found |
-| Ollama unavailable | Report model service unavailable |
-| AI timeout | Return a controlled error |
-| Incomplete evidence | Explain what could not be retrieved |
-| Integration unavailable | Identify the unavailable source |
-
-Errors should be logged with useful diagnostic information without exposing credentials or secrets.
-
-## 13. Read-Only and Remediation Workflow
-
-The initial platform only supports inspection and recommendations.
-
-It must not automatically:
-
-- Delete pods.
-- Restart deployments.
-- Modify Kubernetes resources.
-- Apply Terraform changes.
-- Change CI/CD configurations.
-- Modify production infrastructure.
-
-Future remediation capabilities must follow this process:
-
-```mermaid
-flowchart TD
-    A["AI identifies a potential fix"] --> B["Generate remediation proposal"]
-    B --> C["Validate proposed changes"]
-    C --> D["Present impact and risks"]
-    D --> E["Request explicit human approval"]
-    E --> F{"Approved?"}
-    F -->|No| G["Do not execute"]
-    F -->|Yes| H["Execute through restricted integration"]
-    H --> I["Record audit event"]
-    I --> J["Verify resulting state"]
-```
-
-Human approval must be explicit and tied to the specific proposed operation.
-
-## 14. Investigation History
-
-Future persistence capabilities will support:
-
-- Investigation ID.
-- User question.
-- Selected target.
-- Investigation timestamp.
-- Collected evidence references.
-- Findings.
-- Recommendations.
-- Execution and approval records, when applicable.
-
-Sensitive information must not be stored unnecessarily.
-
-## 15. Workflow Design Principles
-
-1. Evidence must precede infrastructure conclusions.
-2. Every infrastructure request must have a clear target.
-3. Missing evidence must be visible.
-4. AI analysis must be explainable.
-5. Recommendations must be separate from executed actions.
-6. Infrastructure access must remain read-only initially.
-7. Failures must be reported clearly.
-8. Future remediation must require human approval.
+- If Kubernetes, Prometheus, Loki, Grafana, OpenTelemetry, CI/CD tokens, or local LLMs are unreachable or misconfigured, backend handlers and frontend notices report degraded/unavailable states without fabricating metrics, logs, or cluster statuses.
+- When SSE streaming errors occur or a user cancels mid-stream (`Stop` / `Esc`), partial checks and stopped state (`Stopped` badge) are preserved cleanly with single-turn retry support (`handleRetryLast`).
 
 ---
 
 **Document ownership:** DevOps Intelligence Project  
-**Review policy:** Update as investigation workflows and integrations are implemented.
+**Review policy:** Update when graph stages, evidence collectors, or remediation gates change.

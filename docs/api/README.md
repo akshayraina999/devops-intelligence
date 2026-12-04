@@ -1,448 +1,144 @@
 # DevOps Intelligence — API Documentation
 
 **Document Type:** API Reference  
-**Version:** 1.0  
-**Status:** Initial API specification
+**Version:** 2.0  
+**Last Updated:** 2026-12-05  
+**Status:** Updated to Reflect Implemented Go Engine & FastAPI Endpoints
 
 ---
 
 ## 1. Overview
 
-DevOps Intelligence uses REST APIs to connect the frontend, AI backend, and Go DevOps Engine.
-
-There are two application API services:
+DevOps Intelligence exposes two backend HTTP APIs proxied during local Vite development via `/devops-api` and `/ai-api`:
 
 | Service | Technology | Base URL | Responsibility |
 |---|---|---|---|
-| AI Backend | FastAPI | `http://127.0.0.1:8000` | AI chat and model operations |
-| DevOps Engine | Go | `http://127.0.0.1:8080` | Kubernetes inspection |
+| DevOps Engine | Go `net/http` | `http://127.0.0.1:8080` | Kubernetes inspection, CI/CD (GitLab & GitHub Actions), Observability (Prometheus, Loki, Grafana, OpenTelemetry) |
+| AI Backend | Python FastAPI | `http://127.0.0.1:8000` | AI chat & SSE streaming, live model switching, LangGraph workflows, ChromaDB RAG, Incidents, Remediations & Audit |
 
-Ollama provides the local model runtime at:
-
-`http://localhost:11434`
-
-The browser communicates with the application backends. Infrastructure access is handled by the Go DevOps Engine.
-
-## 2. API Conventions
-
-### HTTP methods
-
-| Method | Purpose |
-|---|---|
-| GET | Retrieve information |
-| POST | Submit a request or initiate processing |
-
-The initial application APIs are read-only with respect to infrastructure.
-
-### Response format
-
-Application APIs use JSON for request and response bodies.
-
-### Error handling
-
-APIs should return appropriate HTTP status codes and controlled error messages.
-
-Common status codes:
-
-| Status | Meaning |
-|---|---|
-| 200 | Request successful |
-| 400 | Invalid request |
-| 404 | Requested resource not found |
-| 500 | Internal application error |
-| 502 | Upstream service or infrastructure request failed |
-| 503 | Required service unavailable |
-| 504 | Upstream request timed out |
-
-The exact status code depends on the endpoint implementation.
+Local LLM inference connects internally to Ollama (`http://localhost:11434`) or `llama.cpp` (`http://127.0.0.1:8081`).
 
 ---
 
-## 3. Go DevOps Engine API
+## 2. Authentication, RBAC & Pagination Conventions
 
-**Base URL:** `http://127.0.0.1:8080`
+- **Bearer RBAC (Optional):** When `AUTH_TOKENS` / `DEVOPS_API_TOKENS` is configured (`ai-agent/app/core/security.py` and `devops-engine/internal/security/middleware.go`), protected endpoints enforce `Authorization: Bearer <token>` with `viewer`, `operator`, or `admin` roles (`GET /health` and `/readyz` stay public for probes).
+- **Rate Limiting & Body Cap:** Enabled on both APIs (`RATE_LIMIT_RPM`, `MAX_REQUEST_BYTES` in FastAPI; per-client rate limiting in Go middleware).
+- **Pagination (Go slice endpoints):** Optional query parameters `limit` (1–500) and `offset` wrap list responses in `{ items, total, limit, offset, has_more }`.
 
-### 3.1 Health Check
+---
 
-Checks whether the Go API server is responding.
+## 3. Go DevOps Engine API (`http://127.0.0.1:8080`)
 
-**Endpoint**
+### 3.1 Health & Readiness
+- `GET /health` — Service health status.
+- `GET /readyz` — Readiness probe.
 
-```http
-GET /health
-```
+### 3.2 Kubernetes Inspection
+- `GET /api/v1/clusters/contexts` — Discover kubeconfig contexts without modifying the active `kubectl` context.
+- `GET /api/v1/clusters/status` — Aggregated health summaries across discovered clusters.
+- `GET /api/v1/clusters/{context}/connection` — Connectivity, version, and platform check for `{context}`.
+- `GET /api/v1/clusters/{context}/nodes` — List nodes, readiness conditions, roles, and addresses.
+- `GET /api/v1/clusters/{context}/namespaces` — List namespaces.
+- `GET /api/v1/clusters/{context}/pods?namespace=...` — List pods with phase, readiness, restarts, and issues.
+- `GET /api/v1/clusters/{context}/events?namespace=...` — List Kubernetes events ordered by last-seen timestamp.
+- `GET /api/v1/clusters/{context}/deployments?namespace=...` — List Deployments.
+- `GET /api/v1/clusters/{context}/replicasets?namespace=...` — List ReplicaSets.
+- `GET /api/v1/clusters/{context}/statefulsets?namespace=...` — List StatefulSets.
+- `GET /api/v1/clusters/{context}/workloads?namespace=...` — Aggregated workload inspection.
+- `GET /api/v1/clusters/{context}/resources?namespace=...` — Node and pod CPU/memory allocation (`metrics-server` with request/limit fallback).
+- `GET /api/v1/clusters/{context}/topology?namespace=...` — Workload/Service/Ingress dependency topology.
+- `GET /api/v1/clusters/{context}/namespaces/{namespace}/pods/{pod}` — Detailed pod state, containers, conditions, labels, and termination history.
+- `GET /api/v1/clusters/{context}/namespaces/{namespace}/pods/{pod}/logs` — Container log retrieval (supports `container`, `tail_lines`, `previous`, with Secret redaction).
 
-**Example**
+### 3.3 CI/CD Inspection (Read-Only)
+- `GET /api/v1/cicd/config` — Check configured GitLab & GitHub defaults/tokens.
+- `GET /api/v1/cicd/pipelines` — List recent pipelines (`provider`, `project`, optional full URL normalization).
+- `GET /api/v1/cicd/pipelines/{id}` — Inspect stages and jobs for pipeline `{id}`.
+- `GET /api/v1/cicd/jobs/{id}/logs` — Retrieve Secret-redacted job logs (`provider`, `project`).
+- `GET /api/v1/cicd/insights` — Aggregated pipeline health and recurring failing job analysis.
 
-```bash
-curl http://127.0.0.1:8080/health
-```
+### 3.4 Observability (Read-Only)
+- `GET /api/v1/observability/config` — Configured telemetry integration flags (`Prometheus`, `Loki`, `Grafana`, `OpenTelemetry`).
+- `GET /api/v1/observability/overview` — Service health summary and Prometheus active alerts.
+- `GET /api/v1/observability/metrics/query` — Execute instant or range PromQL queries.
+- `GET /api/v1/observability/alerts` — Active Prometheus alerts.
+- `GET /api/v1/observability/logs` — Query Loki via LogQL (with token redaction).
+- `GET /api/v1/observability/dashboards` — List Grafana dashboard links.
+- `GET /api/v1/observability/traces` — Inspect OpenTelemetry/Tempo traces and spans.
 
-### 3.2 Discover Kubernetes Contexts
+---
 
-Retrieves available Kubernetes contexts from the configured kubeconfig files.
+## 4. Python AI Backend API (`http://127.0.0.1:8000`)
 
-**Endpoint**
+### 4.1 Health & Model Management
+- `GET /health` & `GET /readyz` — Application health and readiness checks.
+- `GET /api/v1/ai/health` — Checks active LLM runtime (`ollama` or `llamacpp`), model availability, and Go DevOps Engine reachability.
+- `GET /api/v1/ai/models` — Discovers locally available models from the active runtime.
+- `POST /api/v1/ai/model` — Switches active LLM model live and persists selection to root `.env` (`{ "model": "qwen3:4b", "persist": true }`).
 
-```http
-GET /api/v1/clusters/contexts
-```
+### 4.2 Chat & Streaming (`/api/v1/ai`)
+- `POST /api/v1/ai/chat` *(role: `operator`)* — Non-streaming LangGraph chat endpoint.
+- `POST /api/v1/ai/chat/stream` *(role: `operator`)* — Server-Sent Events (SSE) stream emitting:
+  - `event: metadata` — `{ intent, sources, investigation_steps }` (emitted immediately after read-only evidence collection).
+  - `event: thinking` — `{ model, delta }` (model `<think>` tokens separated from final answer).
+  - `event: chunk` — `{ model, delta, done }` (Markdown answer stream).
+  - `event: done` — Completion metadata payload.
+  - `event: error` — Controlled upstream error payload.
 
-**Example**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/contexts
-```
-
-**Response structure**
+**Example request body:**
 
 ```json
 {
-  "current_context": "minikube",
-  "contexts": [
-    {
-      "name": "minikube",
-      "cluster": "minikube",
-      "namespace": "default",
-      "server": "https://127.0.0.1:51306",
-      "current": true
-    }
-  ]
+  "messages": [
+    { "role": "user", "content": "Why is my pod unhealthy?" }
+  ],
+  "kubernetes_context": "minikube",
+  "namespace": "default",
+  "pod_name": "api-pod"
 }
 ```
 
-The example values represent the local development environment. Actual contexts and server addresses depend on kubeconfig.
+Supports optional target scoping fields: `kubernetes_context`, `namespace`, `pod_name`, `repo_id`, `cicd_provider`, `cicd_project`, `pipeline_id`, `cicd_job_id`, `cicd_job_name`, `observability_service`, `trace_id`, `incident_id`.
 
-### 3.3 Check Cluster Connectivity
+### 4.3 Repository RAG (`/api/v1/repos`)
+- `GET /api/v1/repos` *(role: `viewer`)* — List indexed repositories.
+- `POST /api/v1/repos/ingest` *(role: `admin`)* — Parse local repository files (`K8s`, `Helm`, `Terraform`, `Dockerfile`, code), redact secrets, and index into ChromaDB.
+- `GET /api/v1/repos/{repo_id}/files` — List parsed repository files.
+- `POST /api/v1/repos/search` *(role: `viewer`)* — Semantic vector search returning file paths, line ranges, and excerpts.
+- `DELETE /api/v1/repos/{repo_id}` *(role: `admin`)* — Remove an indexed repository.
 
-Checks whether the selected Kubernetes context can communicate with its API server.
+### 4.4 Incident Center (`/api/v1/incidents`)
+- `GET /api/v1/incidents` *(role: `viewer`)* — List grouped incidents (`incidents.db`) and summary stats.
+- `POST /api/v1/incidents/sync` *(role: `operator`)* — Run cross-signal correlation across Kubernetes, Observability, and CI/CD (auto-reopening resolved groups on recurrence).
+- `POST /api/v1/incidents` *(role: `operator`)* — Create manual incident record.
+- `GET /api/v1/incidents/{incident_id}` — Fetch incident timeline, evidence, and hypotheses.
+- `PATCH /api/v1/incidents/{incident_id}/status` *(role: `operator`)* — Transition incident status (`open`, `investigating`, `mitigated`, `resolved`).
+- `POST /api/v1/incidents/{incident_id}/notes` *(role: `operator`)* — Append timeline investigation note.
+- `POST /api/v1/incidents/{incident_id}/hypothesize` *(role: `operator`)* — Generate rule/LLM hypothesis backed by evidence.
 
-**Endpoint**
-
-```http
-GET /api/v1/clusters/{context}/connection
-```
-
-**Example**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/connection
-```
-
-**Example response**
-
-```json
-{
-  "context": "minikube",
-  "cluster": "minikube",
-  "connected": true,
-  "kubernetes_version": "v1.35.1",
-  "platform": "linux/arm64"
-}
-```
-
-### 3.4 List Nodes
-
-Retrieves nodes from the selected Kubernetes context.
-
-**Endpoint**
-
-```http
-GET /api/v1/clusters/{context}/nodes
-```
-
-**Example**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/nodes
-```
-
-**Response structure**
-
-```json
-[
-  {
-    "name": "minikube",
-    "status": "Ready",
-    "roles": [
-      "control-plane"
-    ],
-    "version": "v1.35.1",
-    "internal_ip": "192.168.49.2",
-    "os_image": "Debian GNU/Linux 12 (bookworm)",
-    "architecture": "arm64"
-  }
-]
-```
-
-### 3.5 List Namespaces
-
-Retrieves namespaces from the selected Kubernetes context.
-
-**Endpoint**
-
-```http
-GET /api/v1/clusters/{context}/namespaces
-```
-
-**Example**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/namespaces
-```
-
-Each namespace includes its name and status.
-
-### 3.6 List Pods
-
-Retrieves pods from the selected Kubernetes context.
-
-**Endpoint**
-
-```http
-GET /api/v1/clusters/{context}/pods
-```
-
-**Example — All namespaces**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/pods
-```
-
-**Example — Specific namespace**
-
-```bash
-curl "http://127.0.0.1:8080/api/v1/clusters/minikube/pods?namespace=default"
-```
-
-Pod information includes:
-
-- Pod name.
-- Namespace.
-- Phase.
-- Ready container count.
-- Total container count.
-- Restart count.
-- Assigned node.
-- Reason.
-- Issues.
-
-An empty namespace parameter retrieves pods across all namespaces.
-
-### 3.7 List Kubernetes Events
-
-Retrieves events from the selected Kubernetes context.
-
-**Endpoint**
-
-```http
-GET /api/v1/clusters/{context}/events
-```
-
-**Example — All namespaces**
-
-```bash
-curl http://127.0.0.1:8080/api/v1/clusters/minikube/events
-```
-
-**Example — Specific namespace**
-
-```bash
-curl "http://127.0.0.1:8080/api/v1/clusters/minikube/events?namespace=default"
-```
-
-Event information includes:
-
-- Namespace.
-- Event type.
-- Reason.
-- Message.
-- Object kind.
-- Object name.
-- Event count.
-- First-seen timestamp.
-- Last-seen timestamp.
-
-Events are returned in descending order of their last-seen timestamps.
+### 4.5 Advanced Workflows, Remediations & Audit (`/api/v1/advanced`)
+- `GET /api/v1/advanced/security/status` — Active RBAC, rate limit, payload limit, redaction, and live-execution gate flags.
+- `GET /api/v1/advanced/workflows/topology` *(role: `viewer`)* — Service dependency map.
+- `GET /api/v1/advanced/workflows/history-compare` *(role: `viewer`)* — Historical incident comparison.
+- `POST /api/v1/advanced/workflows/investigate` *(role: `operator`)* — Execute multi-step LangGraph investigation.
+- `GET /api/v1/advanced/workflows/runs` *(role: `viewer`)* — List historical multi-step workflow runs.
+- `GET /api/v1/advanced/remediations` *(role: `viewer`)* — List remediation queue (`governance.db`).
+- `POST /api/v1/advanced/remediations` *(role: `operator`)* — Propose allowlisted remediation with dry-run command preview and risk classification.
+- `POST /api/v1/advanced/remediations/{remediation_id}/decision` — Approve or reject proposal.
+- `POST /api/v1/advanced/remediations/{remediation_id}/execute` — Dry-run (default) or execute allowlisted `kubectl` action when approved and `REMEDIATION_EXECUTION_ENABLED=true`.
+- `GET /api/v1/advanced/audit` *(role: `admin`)* — Read immutable governance audit trail.
 
 ---
 
-## 4. FastAPI AI Backend
+## 5. Remaining Planned API Extensions
 
-**Base URL:** `http://127.0.0.1:8000`
-
-### 4.1 Health Check
-
-Checks whether the FastAPI application is responding.
-
-**Endpoint**
-
-```http
-GET /health
-```
-
-**Example**
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
-### 4.2 List Available AI Models
-
-Retrieves model information from the AI backend.
-
-**Endpoint**
-
-```http
-GET /api/v1/ai/models
-```
-
-**Example**
-
-```bash
-curl http://127.0.0.1:8000/api/v1/ai/models
-```
-
-The backend communicates with Ollama to discover available models.
-
-The initial configured model is `qwen3:8b`.
-
-### 4.3 AI Chat
-
-Submits a question to the AI backend and receives a model-generated response.
-
-**Endpoint**
-
-```http
-POST /api/v1/ai/chat
-```
-
-**Content-Type**
-
-```http
-Content-Type: application/json
-```
-
-**Example request**
-
-```json
-{
-  "message": "Explain how to investigate a Kubernetes CrashLoopBackOff pod"
-}
-```
-
-The exact request schema must follow the current `ChatRequest` model in the Python backend.
-
-**Example curl request**
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/ai/chat \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": "Explain how to investigate a Kubernetes CrashLoopBackOff pod"
-  }'
-```
-
-The response is defined by the backend's `ChatResponse` schema.
-
-At this stage, the AI chat endpoint communicates with Ollama. Evidence-backed Kubernetes investigations require the planned integration with the Go DevOps Engine.
-
----
-
-## 5. Ollama Model API
-
-Ollama runs locally and is accessed by the Python backend.
-
-**Base URL:** `http://localhost:11434`
-
-### 5.1 List Local Models
-
-```http
-GET /api/tags
-```
-
-Example:
-
-```bash
-curl http://localhost:11434/api/tags
-```
-
-### 5.2 Generate Chat Response
-
-```http
-POST /api/chat
-```
-
-The Python backend uses this API to communicate with the configured model.
-
-Ollama is an internal model runtime, not a public frontend API.
-
----
-
-## 6. API Security Requirements
-
-All API implementations must follow these requirements:
-
-- Validate incoming parameters.
-- Validate requested Kubernetes contexts.
-- Apply request timeouts.
-- Never expose kubeconfig credentials.
-- Never return Kubernetes Secret values.
-- Avoid logging sensitive request data.
-- Restrict CORS to configured frontend origins.
-- Keep infrastructure operations read-only initially.
-- Do not expose arbitrary shell execution through API endpoints.
-
-## 7. Planned API Extensions
-
-The following APIs are not yet implemented.
-
-| API Area | Planned Capability |
-|---|---|
-| Kubernetes | Deployments, ReplicaSets, StatefulSets, Services |
-| Kubernetes | Container log retrieval |
-| AI Investigation | Evidence-backed investigation workflow |
-| Repository | Repository ingestion and search |
-| CI/CD | GitLab pipelines and job details |
-| Observability | Prometheus metrics and Loki logs |
-| Incidents | Investigation history and correlation |
-| Authentication | User identity and role-based access |
-
-These endpoints must be documented when their implementation is introduced.
-
-## 8. API Testing
-
-Use curl to verify local endpoints.
-
-Check service health:
-
-```bash
-curl -i http://127.0.0.1:8000/health
-curl -i http://127.0.0.1:8080/health
-```
-
-Check Kubernetes connectivity:
-
-```bash
-curl -i http://127.0.0.1:8080/api/v1/clusters/minikube/connection
-```
-
-Check Kubernetes resources:
-
-```bash
-curl -i http://127.0.0.1:8080/api/v1/clusters/minikube/nodes
-curl -i http://127.0.0.1:8080/api/v1/clusters/minikube/namespaces
-curl -i http://127.0.0.1:8080/api/v1/clusters/minikube/pods
-curl -i http://127.0.0.1:8080/api/v1/clusters/minikube/events
-```
-
-Check AI model discovery:
-
-```bash
-curl -i http://127.0.0.1:8000/api/v1/ai/models
-```
+- Kubernetes `DaemonSet` and standalone `EndpointSlice` / `Endpoints` endpoints.
+- External OIDC / SSO identity endpoints.
+- Direct cloud account inventory APIs (AWS / Azure / GCP SDKs).
+- Automated GitOps branch/PR generation endpoints.
 
 ---
 
 **Document ownership:** DevOps Intelligence Project  
-**Review policy:** Update this reference whenever an API endpoint or schema changes.
+**Review policy:** Update whenever API routes, schemas, or RBAC roles change.
