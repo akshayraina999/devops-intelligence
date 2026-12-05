@@ -271,10 +271,13 @@ func main() {
 		writeJSON(w, http.StatusOK, result)
 	})
 
-	// Read-only CI/CD inspection endpoints (GitLab & GitHub Actions).
+	// Read-only CI/CD inspection endpoints (GitLab & GitHub Actions) + runtime credential sync.
 	mux.HandleFunc("GET /api/v1/cicd/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, cicdClient.GetConfigStatus())
 	})
+
+	mux.HandleFunc("POST /api/v1/cicd/credentials", handleUpsertCicdCredentials(cicdClient))
+	mux.HandleFunc("DELETE /api/v1/cicd/credentials", handleDeleteCicdCredentials(cicdClient))
 
 	mux.HandleFunc("GET /api/v1/cicd/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
@@ -694,39 +697,153 @@ func writeKubernetesError(w http.ResponseWriter, err error) {
 	})
 }
 
+type cicdCredentialRequest struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url"`
+	Token    string `json:"token"`
+}
+
+func handleUpsertCicdCredentials(cicdClient *cicd.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+		var payload cicdCredentialRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid credential JSON payload",
+			})
+			return
+		}
+		if strings.TrimSpace(payload.Token) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "token is required",
+			})
+			return
+		}
+		if err := cicdClient.SetRuntimeCredential(payload.Provider, payload.BaseURL, payload.Token); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, cicdClient.GetConfigStatus())
+	}
+}
+
+func handleDeleteCicdCredentials(cicdClient *cicd.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		provider := r.URL.Query().Get("provider")
+		if strings.TrimSpace(provider) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "provider query parameter is required",
+			})
+			return
+		}
+		if err := cicdClient.ClearRuntimeCredential(provider); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, cicdClient.GetConfigStatus())
+	}
+}
+
+type cicdErrorResponse struct {
+	Error        string `json:"error"`
+	Code         string `json:"code"`
+	AuthRequired bool   `json:"auth_required"`
+	Provider     string `json:"provider,omitempty"`
+}
+
 func writeCICDError(w http.ResponseWriter, err error) {
 	log.Printf("CI/CD inspection failed: %v", err)
 
 	if errors.Is(err, cicd.ErrProjectRequired) || errors.Is(err, cicd.ErrProviderUnsupported) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": err.Error(),
+		writeJSON(w, http.StatusBadRequest, cicdErrorResponse{
+			Error: err.Error(),
+			Code:  "bad_request",
 		})
 		return
 	}
 
+	var apiErr *cicd.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Kind {
+		case "unauthorized":
+			writeJSON(w, http.StatusUnauthorized, cicdErrorResponse{
+				Error:        apiErr.Error(),
+				Code:         "unauthorized",
+				AuthRequired: true,
+				Provider:     apiErr.Provider,
+			})
+			return
+		case "forbidden":
+			writeJSON(w, http.StatusForbidden, cicdErrorResponse{
+				Error:        apiErr.Error(),
+				Code:         "forbidden",
+				AuthRequired: true,
+				Provider:     apiErr.Provider,
+			})
+			return
+		case "not_found":
+			code := "not_found"
+			if !apiErr.HasToken {
+				code = "private_or_not_found"
+			}
+			writeJSON(w, http.StatusNotFound, cicdErrorResponse{
+				Error:        apiErr.Error(),
+				Code:         code,
+				AuthRequired: !apiErr.HasToken,
+				Provider:     apiErr.Provider,
+			})
+			return
+		case "rate_limited":
+			writeJSON(w, http.StatusTooManyRequests, cicdErrorResponse{
+				Error:        apiErr.Error(),
+				Code:         "rate_limited",
+				AuthRequired: false,
+				Provider:     apiErr.Provider,
+			})
+			return
+		case "network", "upstream", "http_error":
+			writeJSON(w, http.StatusBadGateway, cicdErrorResponse{
+				Error:        apiErr.Error(),
+				Code:         apiErr.Kind,
+				AuthRequired: false,
+				Provider:     apiErr.Provider,
+			})
+			return
+		}
+	}
+
 	if errors.Is(err, cicd.ErrResourceNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "Requested CI/CD project, pipeline, or job was not found",
+		writeJSON(w, http.StatusNotFound, cicdErrorResponse{
+			Error: "Requested CI/CD project, pipeline, or job was not found",
+			Code:  "not_found",
 		})
 		return
 	}
 
 	if errors.Is(err, cicd.ErrAuthRejected) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "CI/CD provider rejected authentication; verify server token configuration",
+		writeJSON(w, http.StatusForbidden, cicdErrorResponse{
+			Error:        "CI/CD provider rejected authentication; verify server token configuration",
+			Code:         "forbidden",
+			AuthRequired: true,
 		})
 		return
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
-		writeJSON(w, http.StatusGatewayTimeout, map[string]string{
-			"error": "CI/CD provider request timed out",
+		writeJSON(w, http.StatusGatewayTimeout, cicdErrorResponse{
+			Error: "CI/CD provider request timed out",
+			Code:  "timeout",
 		})
 		return
 	}
 
-	writeJSON(w, http.StatusBadGateway, map[string]string{
-		"error": "CI/CD provider request failed",
+	writeJSON(w, http.StatusBadGateway, cicdErrorResponse{
+		Error: "CI/CD provider request failed",
+		Code:  "upstream",
 	})
 }
 

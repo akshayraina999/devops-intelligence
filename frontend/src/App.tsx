@@ -1271,11 +1271,15 @@ function App() {
               onInvestigatePod={handleInvestigatePod}
             />
           ) : activePage === "Repository Explorer" ? (
-            <RepositoryExplorer onAskRepoQuestion={handleAskRepoQuestion} />
+            <RepositoryExplorer
+              onAskRepoQuestion={handleAskRepoQuestion}
+              onOpenSettings={() => navigateTo("Settings")}
+            />
           ) : activePage === "CI/CD Pipelines" ? (
             <CicdPipelines
               selectedContext={selectedContext}
               onAnalyzePipeline={handleAnalyzePipeline}
+              onOpenSettings={() => navigateTo("Settings")}
             />
           ) : activePage === "Observability" ? (
             <ObservabilityHub

@@ -84,5 +84,22 @@ flowchart TD
 
 ---
 
+## 7. Planned Private Repository & CI/CD Authentication Flow (`feature/git-provider-auth`)
+
+```text
+User enters Git URL or project slug
+   │
+   ▼
+Parse provider & repository -> Check server-side credential profile
+   ├── Connected ──► Authenticated Go API / shallow git clone (`GIT_ASKPASS`)
+   └── Not connected ──► Attempt public read-only access
+                           ├── 200 OK ──► Retrieve runs/jobs/logs or index files
+                           └── 401/403/404 ──► Distinguish error (`401` reconnect, `403` scope/SSO/rate-limit,
+                                                 `404` maybe private + prompt "Connect in Settings → Integrations",
+                                                 `429` throttle backoff)
+```
+
+---
+
 **Document ownership:** DevOps Intelligence Project  
 **Review policy:** Update when graph stages, evidence collectors, or remediation gates change.

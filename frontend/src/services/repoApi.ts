@@ -4,6 +4,8 @@ export interface RepoSummary {
     repo_id: string;
     name: string;
     path: string;
+    source_url?: string;
+    is_remote?: boolean;
     git_branch?: string | null;
     git_commit?: string | null;
     file_count: number;
@@ -52,6 +54,7 @@ export function listRepositories(): Promise<RepoSummary[]> {
 export function ingestRepository(
     path: string,
     name?: string,
+    branch?: string,
 ): Promise<RepoSummary> {
     return aiRequest<RepoSummary>("/api/v1/repos/ingest", {
         method: "POST",
@@ -61,6 +64,7 @@ export function ingestRepository(
         body: JSON.stringify({
             path,
             name: name?.trim() || undefined,
+            branch: branch?.trim() || undefined,
         }),
     });
 }

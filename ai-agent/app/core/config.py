@@ -26,9 +26,17 @@ class Settings(BaseSettings):
     devops_engine_url: str = "http://127.0.0.1:8080"
     devops_engine_api_token: str = ""
     chroma_persist_dir: str = ".chroma"
+    git_repos_dir: str = ".data/repos"
     incidents_db_path: str = ".data/incidents.db"
     advanced_db_path: str = ".data/governance.db"
+    credentials_master_key: str = ""
     remediation_execution_enabled: bool = False
+
+    # Git provider .env fallbacks
+    gitlab_base_url: str = "https://gitlab.com"
+    gitlab_token: str = ""
+    github_base_url: str = "https://github.com"
+    github_token: str = ""
 
     # Production Security & Governance controls
     auth_enabled: bool = False

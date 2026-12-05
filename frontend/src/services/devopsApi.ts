@@ -199,6 +199,7 @@ export interface CicdConfigStatus {
     gitlab_base_url: string;
     gitlab_default_project?: string;
     github_configured: boolean;
+    github_base_url?: string;
     github_default_repo?: string;
 }
 
@@ -394,6 +395,33 @@ export interface ObservabilityOverview {
 
 export interface ApiError {
     error: string;
+    code?: string;
+    auth_required?: boolean;
+    provider?: string;
+}
+
+export class DevopsApiError extends Error {
+    status: number;
+    code?: string;
+    authRequired: boolean;
+    provider?: string;
+
+    constructor(
+        message: string,
+        options: {
+            status: number;
+            code?: string;
+            authRequired?: boolean;
+            provider?: string;
+        },
+    ) {
+        super(message);
+        this.name = "DevopsApiError";
+        this.status = options.status;
+        this.code = options.code;
+        this.authRequired = Boolean(options.authRequired);
+        this.provider = options.provider;
+    }
 }
 
 async function request<T>(endpoint: string): Promise<T> {
@@ -401,17 +429,34 @@ async function request<T>(endpoint: string): Promise<T> {
 
     if (!response.ok) {
         let message = `API request failed (${response.status})`;
+        let code: string | undefined;
+        let authRequired = response.status === 401 || response.status === 403;
+        let provider: string | undefined;
 
         try {
             const body = (await response.json()) as ApiError;
             if (body.error) {
                 message = body.error;
             }
+            if (body.code) {
+                code = body.code;
+            }
+            if (typeof body.auth_required === "boolean") {
+                authRequired = body.auth_required;
+            }
+            if (body.provider) {
+                provider = body.provider;
+            }
         } catch {
             // Keep the HTTP status message if the response isn't JSON.
         }
 
-        throw new Error(message);
+        throw new DevopsApiError(message, {
+            status: response.status,
+            code,
+            authRequired,
+            provider,
+        });
     }
 
     return response.json() as Promise<T>;

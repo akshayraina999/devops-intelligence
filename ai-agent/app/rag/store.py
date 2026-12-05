@@ -4,15 +4,23 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 from typing import Callable
 
 import chromadb
 
 from app.core.config import settings
+from app.core.credentials import git_credential_store
 from app.rag.embeddings import (
     embed_texts_with_ollama,
     generate_embeddings,
     hash_embed_text,
+)
+from app.rag.git_remote import (
+    clone_or_refresh_remote_repo,
+    infer_provider_and_base_url,
+    is_remote_git_url,
+    sanitize_git_url,
 )
 from app.rag.parser import DocumentChunk, ParsedFile, get_git_metadata, scan_and_parse_repository
 
@@ -41,6 +49,9 @@ class RepositoryRecord:
     file_type_counts: dict[str, int]
     embedding_provider: str
     indexed_at: str
+    source_url: str | None = None
+    is_remote: bool = False
+    local_clone_path: str | None = None
     files: list[RepositoryFileRecord] = field(default_factory=list)
 
 
@@ -63,6 +74,12 @@ def _make_repo_id(resolved_path: Path) -> str:
     return f"{slug[:32]}-{digest}"
 
 
+def _make_remote_repo_id(clean_url: str, default_name: str) -> str:
+    slug = _SLUG_RE.sub("-", default_name.lower()).strip("-") or "repo"
+    digest = hashlib.sha1(clean_url.encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:32]}-{digest}"
+
+
 def _collection_name(repo_id: str) -> str:
     # Chroma collection names must be 3-63 chars of [a-zA-Z0-9_-].
     safe = re.sub(r"[^a-zA-Z0-9_-]", "-", repo_id)
@@ -76,13 +93,22 @@ class RepositoryVectorStore:
         self,
         persist_dir: str | Path | None = None,
         embed_fn: Callable[[list[str]], tuple[list[list[float]], str]] | None = None,
+        repos_dir: str | Path | None = None,
+        credential_store=None,
     ):
         base_dir = Path(persist_dir or settings.chroma_persist_dir)
         if not base_dir.is_absolute():
             base_dir = Path(__file__).resolve().parents[2] / base_dir
         self.persist_dir = base_dir
         self.manifest_path = self.persist_dir / "repositories.json"
+
+        clone_base = Path(repos_dir or settings.git_repos_dir)
+        if not clone_base.is_absolute():
+            clone_base = Path(__file__).resolve().parents[2] / clone_base
+        self.repos_dir = clone_base
+
         self._embed_fn = embed_fn or generate_embeddings
+        self._credential_store = credential_store or git_credential_store
         self._client: chromadb.ClientAPI | None = None
 
     def _get_client(self) -> chromadb.ClientAPI:
@@ -108,6 +134,9 @@ class RepositoryVectorStore:
                 repo_id=entry["repo_id"],
                 name=entry["name"],
                 path=entry["path"],
+                source_url=entry.get("source_url"),
+                is_remote=bool(entry.get("is_remote", False)),
+                local_clone_path=entry.get("local_clone_path"),
                 git_branch=entry.get("git_branch"),
                 git_commit=entry.get("git_commit"),
                 file_count=entry.get("file_count", len(files)),
@@ -128,15 +157,35 @@ class RepositoryVectorStore:
         )
 
     def ingest_repository(
-        self, repo_path: str, name: str | None = None
+        self, repo_path: str, name: str | None = None, branch: str | None = None
     ) -> RepositoryRecord:
-        resolved = Path(repo_path).expanduser().resolve()
-        if not resolved.exists() or not resolved.is_dir():
-            raise ValueError(f"Repository directory does not exist: {repo_path}")
+        is_remote = is_remote_git_url(repo_path)
+        source_url: str | None = None
+        local_clone_path: str | None = None
 
-        repo_id = _make_repo_id(resolved)
-        repo_name = (name or "").strip() or resolved.name
-        branch, commit = get_git_metadata(resolved)
+        if is_remote:
+            clean_url = sanitize_git_url(repo_path)
+            _, _, inferred_name = infer_provider_and_base_url(clean_url)
+            repo_id = _make_remote_repo_id(clean_url, inferred_name)
+            repo_name = (name or "").strip() or inferred_name
+            target_dir = self.repos_dir / repo_id
+            resolved = clone_or_refresh_remote_repo(
+                clean_url,
+                target_dir,
+                branch=branch,
+                credential_store=self._credential_store,
+            )
+            source_url = clean_url
+            local_clone_path = str(resolved)
+        else:
+            resolved = Path(repo_path).expanduser().resolve()
+            if not resolved.exists() or not resolved.is_dir():
+                raise ValueError(f"Repository directory does not exist: {repo_path}")
+            repo_id = _make_repo_id(resolved)
+            repo_name = (name or "").strip() or resolved.name
+
+        detected_branch, commit = get_git_metadata(resolved)
+        effective_branch = detected_branch or (branch.strip() if branch else None)
 
         parsed_files, type_counts = scan_and_parse_repository(repo_id, resolved)
         if not parsed_files:
@@ -202,8 +251,11 @@ class RepositoryVectorStore:
         record = RepositoryRecord(
             repo_id=repo_id,
             name=repo_name,
-            path=str(resolved),
-            git_branch=branch,
+            path=source_url or str(resolved),
+            source_url=source_url,
+            is_remote=is_remote,
+            local_clone_path=local_clone_path,
+            git_branch=effective_branch,
             git_commit=commit,
             file_count=len(file_records),
             chunk_count=len(all_chunks),
@@ -235,11 +287,20 @@ class RepositoryVectorStore:
         if repo_id not in manifest:
             return False
 
+        record = manifest[repo_id]
         client = self._get_client()
         try:
             client.delete_collection(name=_collection_name(repo_id))
         except Exception:
             pass
+
+        if record.is_remote and record.local_clone_path:
+            clone_path = Path(record.local_clone_path).resolve()
+            try:
+                if clone_path.is_relative_to(self.repos_dir.resolve()):
+                    shutil.rmtree(clone_path, ignore_errors=True)
+            except OSError:
+                pass
 
         del manifest[repo_id]
         self._save_manifest(manifest)

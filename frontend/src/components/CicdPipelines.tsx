@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import {
+  DevopsApiError,
   getCicdConfig,
   getCicdInsights,
   getCicdJobLogs,
@@ -35,6 +36,7 @@ interface CicdPipelinesProps {
     pipelineId: number;
     question: string;
   }) => void;
+  onOpenSettings?: () => void;
 }
 
 const iconProps = { size: 16, strokeWidth: 1.5 } as const;
@@ -64,6 +66,7 @@ function formatDuration(seconds?: number): string {
 export function CicdPipelines({
   selectedContext,
   onAnalyzePipeline,
+  onOpenSettings,
 }: CicdPipelinesProps) {
   const [config, setConfig] = useState<CicdConfigStatus | null>(null);
   const [provider, setProvider] = useState<"gitlab" | "github">("gitlab");
@@ -73,6 +76,7 @@ export function CicdPipelines({
   const [insights, setInsights] = useState<CicdPipelineInsights | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [errorAuthRequired, setErrorAuthRequired] = useState(false);
 
   const [selectedPipelineId, setSelectedPipelineId] = useState<number | null>(
     null,
@@ -96,6 +100,7 @@ export function CicdPipelines({
 
       setLoading(true);
       setError("");
+      setErrorAuthRequired(false);
       setSelectedPipelineId(null);
       setDetail(null);
       setSelectedJob(null);
@@ -112,10 +117,16 @@ export function CicdPipelines({
         setActiveProject(cleaned);
       } catch (err) {
         setInsights(null);
-        setError(
+        const msg =
           err instanceof Error
             ? err.message
-            : "Unable to load CI/CD pipeline insights",
+            : "Unable to load CI/CD pipeline insights";
+        setError(msg);
+        setErrorAuthRequired(
+          err instanceof DevopsApiError
+            ? err.authRequired
+            : msg.toLowerCase().includes("settings") ||
+                msg.toLowerCase().includes("authentication"),
         );
       } finally {
         setLoading(false);
@@ -254,17 +265,25 @@ export function CicdPipelines({
             <span className="meta">
               {provider === "gitlab"
                 ? config.gitlab_configured
-                  ? "GitLab token configured"
+                  ? `GitLab token configured (${config.gitlab_base_url})`
                   : `Public / unauthenticated (${config.gitlab_base_url})`
                 : config.github_configured
-                  ? "GitHub token configured"
-                  : "Public GitHub API"}
+                  ? `GitHub token configured (${config.github_base_url || "api.github.com"})`
+                  : `Public GitHub API (${config.github_base_url || "api.github.com"})`}
             </span>
           )}
           <button
             type="button"
             className="secondary"
-            onClick={() => loadInsights(provider, activeProject || projectInput)}
+            onClick={async () => {
+              try {
+                const cfg = await getCicdConfig();
+                setConfig(cfg);
+              } catch {
+                // Keep existing config snapshot on transient failure.
+              }
+              loadInsights(provider, activeProject || projectInput);
+            }}
             disabled={loading || !(activeProject || projectInput.trim())}
           >
             <RefreshCw {...iconProps} />
@@ -273,7 +292,24 @@ export function CicdPipelines({
         </div>
       </div>
 
-      {error && <StateNotice variant="error">{error}</StateNotice>}
+      {error && (
+        <StateNotice
+          variant="error"
+          action={
+            errorAuthRequired && onOpenSettings ? (
+              <button
+                type="button"
+                className="table-action"
+                onClick={onOpenSettings}
+              >
+                Open Settings
+              </button>
+            ) : undefined
+          }
+        >
+          {error}
+        </StateNotice>
+      )}
 
       <section className="panel repo-ingest-panel">
         <h2>Select CI/CD provider &amp; project</h2>

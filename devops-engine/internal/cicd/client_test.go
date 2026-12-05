@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -158,5 +159,114 @@ func TestProjectURLNormalization(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("ResolveProviderAndProject(%q, %q) = %q, want %q", tc.provider, tc.input, got, tc.want)
 		}
+	}
+}
+
+func TestRuntimeCredentialsAndGitHubEnterpriseBaseURL(t *testing.T) {
+	var seenAuth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v3/repos/acme/private-app/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(gitHubRunsResponse{
+			WorkflowRuns: []gitHubRunDTO{
+				{ID: 55, RunNumber: 7, Status: "completed", Conclusion: "success", HeadBranch: "main"},
+			},
+		})
+	})
+
+	client := &Client{
+		httpClient: &http.Client{Transport: muxRoundTripper{handler: mux}},
+	}
+
+	if err := client.SetRuntimeCredential("github", "https://github.acme.com", "ghp_runtime123"); err != nil {
+		t.Fatalf("SetRuntimeCredential failed: %v", err)
+	}
+
+	cfg := client.GetConfigStatus()
+	if !cfg.GitHubConfigured || cfg.GitHubBaseURL != "https://github.acme.com/api/v3" {
+		t.Fatalf("unexpected GitHub config after SetRuntimeCredential: %+v", cfg)
+	}
+
+	runs, err := client.ListPipelines(context.Background(), "github", "acme/private-app", 5)
+	if err != nil {
+		t.Fatalf("ListPipelines failed: %v", err)
+	}
+	if len(runs) != 1 || seenAuth != "Bearer ghp_runtime123" {
+		t.Fatalf("expected Bearer auth header and 1 run, got runs=%+v auth=%q", runs, seenAuth)
+	}
+
+	if err := client.ClearRuntimeCredential("github"); err != nil {
+		t.Fatalf("ClearRuntimeCredential failed: %v", err)
+	}
+	cfgAfter := client.GetConfigStatus()
+	if cfgAfter.GitHubConfigured || cfgAfter.GitHubBaseURL != defaultGitHubURL {
+		t.Fatalf("expected cleared runtime credential to revert to default: %+v", cfgAfter)
+	}
+}
+
+func TestStructuredErrorClassificationAndRetry(t *testing.T) {
+	var attempts atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/unauth/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("GET /repos/acme/forbidden/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	mux.HandleFunc("GET /repos/acme/ratelimited/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	mux.HandleFunc("GET /repos/acme/private/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("GET /repos/acme/retry/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(gitHubRunsResponse{
+			WorkflowRuns: []gitHubRunDTO{{ID: 1, RunNumber: 1, Status: "completed", Conclusion: "success"}},
+		})
+	})
+	mux.HandleFunc("GET /repos/acme/upstream/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+
+	client := &Client{
+		httpClient:    &http.Client{Transport: muxRoundTripper{handler: mux}},
+		gitHubBaseURL: "https://api.github.local",
+	}
+
+	_, err := client.ListPipelines(context.Background(), "github", "acme/unauth", 5)
+	if !errors.Is(err, ErrUnauthorized) || !errors.Is(err, ErrAuthRejected) {
+		t.Fatalf("expected ErrUnauthorized + ErrAuthRejected, got %v", err)
+	}
+
+	_, err = client.ListPipelines(context.Background(), "github", "acme/forbidden", 5)
+	if !errors.Is(err, ErrForbidden) || !errors.Is(err, ErrAuthRejected) {
+		t.Fatalf("expected ErrForbidden + ErrAuthRejected, got %v", err)
+	}
+
+	_, err = client.ListPipelines(context.Background(), "github", "acme/ratelimited", 5)
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited, got %v", err)
+	}
+
+	_, err = client.ListPipelines(context.Background(), "github", "acme/private", 5)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.HasToken || !errors.Is(err, ErrResourceNotFound) {
+		t.Fatalf("expected unauthenticated APIError wrapping ErrResourceNotFound, got %v", err)
+	}
+
+	runs, err := client.ListPipelines(context.Background(), "github", "acme/retry", 5)
+	if err != nil || len(runs) != 1 || attempts.Load() != 2 {
+		t.Fatalf("expected 429 retry to succeed on 2nd attempt, err=%v attempts=%d", err, attempts.Load())
+	}
+
+	_, err = client.ListPipelines(context.Background(), "github", "acme/upstream", 5)
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("expected ErrUpstream on 502, got %v", err)
 	}
 }
