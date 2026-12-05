@@ -21,12 +21,50 @@ var (
 	ErrProjectRequired     = errors.New("CI/CD project or repository is required")
 	ErrResourceNotFound    = errors.New("CI/CD resource was not found")
 	ErrAuthRejected        = errors.New("CI/CD provider rejected authentication")
+	ErrUnauthorized        = errors.New("CI/CD provider returned 401 unauthorized")
+	ErrForbidden           = errors.New("CI/CD provider returned 403 forbidden")
+	ErrRateLimited         = errors.New("CI/CD provider rate limit exceeded")
+	ErrUpstream            = errors.New("CI/CD provider returned a service error")
+	ErrNetwork             = errors.New("CI/CD provider network connection failed")
 )
 
+type APIError struct {
+	Provider   string
+	StatusCode int
+	Kind       string
+	HasToken   bool
+	Message    string
+	Err        error
+}
+
+func (e *APIError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("%s API error (HTTP %d)", e.Provider, e.StatusCode)
+}
+
+func (e *APIError) Unwrap() error {
+	return e.Err
+}
+
+// Is ensures ErrAuthRejected matches both 401 Unauthorized and 403 Forbidden.
+func (e *APIError) Is(target error) bool {
+	if target == ErrAuthRejected && (errors.Is(e.Err, ErrUnauthorized) || errors.Is(e.Err, ErrForbidden)) {
+		return true
+	}
+	return false
+}
+
 const (
-	defaultGitLabURL = "https://gitlab.com"
-	defaultGitHubURL = "https://api.github.com"
-	maxLogBytes      = 1024 * 1024
+	defaultGitLabURL   = "https://gitlab.com"
+	defaultGitHubURL   = "https://api.github.com"
+	maxLogBytes        = 1024 * 1024
+	maxRateLimitWait   = 2 * time.Second
+	defaultRateWait    = 150 * time.Millisecond
 )
 
 type ConfigStatus struct {
@@ -34,7 +72,47 @@ type ConfigStatus struct {
 	GitLabBaseURL        string `json:"gitlab_base_url"`
 	GitLabDefaultProject string `json:"gitlab_default_project,omitempty"`
 	GitHubConfigured     bool   `json:"github_configured"`
+	GitHubBaseURL        string `json:"github_base_url"`
 	GitHubDefaultRepo    string `json:"github_default_repo,omitempty"`
+}
+
+// GitProvider abstracts provider-specific base URLs and authentication headers.
+type GitProvider interface {
+	Name() string
+	BaseURL() string
+	Token() string
+	ApplyAuth(req *http.Request)
+}
+
+type gitLabProvider struct {
+	baseURL string
+	token   string
+}
+
+func (p gitLabProvider) Name() string    { return "gitlab" }
+func (p gitLabProvider) BaseURL() string { return p.baseURL }
+func (p gitLabProvider) Token() string   { return p.token }
+func (p gitLabProvider) ApplyAuth(req *http.Request) {
+	req.Header.Set("Accept", "application/json")
+	if p.token != "" {
+		req.Header.Set("PRIVATE-TOKEN", p.token)
+	}
+}
+
+type gitHubProvider struct {
+	baseURL string
+	token   string
+}
+
+func (p gitHubProvider) Name() string    { return "github" }
+func (p gitHubProvider) BaseURL() string { return p.baseURL }
+func (p gitHubProvider) Token() string   { return p.token }
+func (p gitHubProvider) ApplyAuth(req *http.Request) {
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "devops-intelligence/1.0")
+	if p.token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.token)
+	}
 }
 
 type PipelineInfo struct {
@@ -100,6 +178,7 @@ type PipelineInsights struct {
 }
 
 type Client struct {
+	mu                   sync.RWMutex
 	httpClient           *http.Client
 	gitLabBaseURL        string
 	gitLabToken          string
@@ -107,33 +186,146 @@ type Client struct {
 	gitHubBaseURL        string
 	gitHubToken          string
 	gitHubDefaultRepo    string
+	runtimeGitLabBaseURL string
+	runtimeGitLabToken   string
+	runtimeGitHubBaseURL string
+	runtimeGitHubToken   string
+}
+
+func normalizeGitHubBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "https://github.com") || strings.EqualFold(trimmed, defaultGitHubURL) {
+		return defaultGitHubURL
+	}
+	if strings.HasSuffix(strings.ToLower(trimmed), "/api/v3") {
+		return trimmed
+	}
+	if strings.Contains(trimmed, "://") {
+		return trimmed + "/api/v3"
+	}
+	return "https://" + trimmed + "/api/v3"
+}
+
+func normalizeGitLabBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return defaultGitLabURL
+	}
+	return trimmed
 }
 
 func NewClientFromEnv() *Client {
-	glURL := strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_BASE_URL")), "/")
-	if glURL == "" {
-		glURL = defaultGitLabURL
-	}
-
 	return &Client{
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
-		gitLabBaseURL:        glURL,
+		gitLabBaseURL:        normalizeGitLabBaseURL(os.Getenv("GITLAB_BASE_URL")),
 		gitLabToken:          strings.TrimSpace(os.Getenv("GITLAB_TOKEN")),
 		gitLabDefaultProject: strings.TrimSpace(os.Getenv("GITLAB_PROJECT")),
-		gitHubBaseURL:        defaultGitHubURL,
+		gitHubBaseURL:        normalizeGitHubBaseURL(os.Getenv("GITHUB_BASE_URL")),
 		gitHubToken:          strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
 		gitHubDefaultRepo:    strings.TrimSpace(os.Getenv("GITHUB_REPO")),
 	}
 }
 
+func (c *Client) SetRuntimeCredential(provider, baseURL, token string) error {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	tok := strings.TrimSpace(token)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch p {
+	case "github":
+		if strings.TrimSpace(baseURL) != "" {
+			c.runtimeGitHubBaseURL = normalizeGitHubBaseURL(baseURL)
+		} else {
+			c.runtimeGitHubBaseURL = ""
+		}
+		c.runtimeGitHubToken = tok
+		return nil
+	case "gitlab":
+		if strings.TrimSpace(baseURL) != "" {
+			c.runtimeGitLabBaseURL = normalizeGitLabBaseURL(baseURL)
+		} else {
+			c.runtimeGitLabBaseURL = ""
+		}
+		c.runtimeGitLabToken = tok
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrProviderUnsupported, provider)
+	}
+}
+
+func (c *Client) ClearRuntimeCredential(provider string) error {
+	p := strings.ToLower(strings.TrimSpace(provider))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch p {
+	case "github":
+		c.runtimeGitHubBaseURL = ""
+		c.runtimeGitHubToken = ""
+		return nil
+	case "gitlab":
+		c.runtimeGitLabBaseURL = ""
+		c.runtimeGitLabToken = ""
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrProviderUnsupported, provider)
+	}
+}
+
+func (c *Client) providerFor(provider string) GitProvider {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if strings.EqualFold(strings.TrimSpace(provider), "github") {
+		baseURL := c.runtimeGitHubBaseURL
+		if baseURL == "" {
+			baseURL = strings.TrimRight(strings.TrimSpace(c.gitHubBaseURL), "/")
+		}
+		if baseURL == "" {
+			baseURL = defaultGitHubURL
+		}
+		token := c.runtimeGitHubToken
+		if token == "" {
+			token = strings.TrimSpace(c.gitHubToken)
+		}
+		return gitHubProvider{baseURL: baseURL, token: token}
+	}
+
+	baseURL := c.runtimeGitLabBaseURL
+	if baseURL == "" {
+		baseURL = strings.TrimRight(strings.TrimSpace(c.gitLabBaseURL), "/")
+	}
+	if baseURL == "" {
+		baseURL = defaultGitLabURL
+	}
+	token := c.runtimeGitLabToken
+	if token == "" {
+		token = strings.TrimSpace(c.gitLabToken)
+	}
+	return gitLabProvider{baseURL: baseURL, token: token}
+}
+
+func (c *Client) resolveHTTPClient() *http.Client {
+	if c.httpClient != nil {
+		return c.httpClient
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
 func (c *Client) GetConfigStatus() ConfigStatus {
+	gl := c.providerFor("gitlab")
+	gh := c.providerFor("github")
 	return ConfigStatus{
-		GitLabConfigured:     c.gitLabToken != "",
-		GitLabBaseURL:        c.gitLabBaseURL,
+		GitLabConfigured:     gl.Token() != "",
+		GitLabBaseURL:        gl.BaseURL(),
 		GitLabDefaultProject: c.gitLabDefaultProject,
-		GitHubConfigured:     c.gitHubToken != "",
+		GitHubConfigured:     gh.Token() != "",
+		GitHubBaseURL:        gh.BaseURL(),
 		GitHubDefaultRepo:    c.gitHubDefaultRepo,
 	}
 }
@@ -258,11 +450,12 @@ func (c *Client) GetJobLogs(ctx context.Context, provider, project string, jobID
 		tailLines = 1000
 	}
 
+	prov := c.providerFor(p)
 	var endpoint string
 	if p == "github" {
-		endpoint = fmt.Sprintf("%s/repos/%s/actions/jobs/%d/logs", c.gitHubBaseURL, encodeGitHubRepo(proj), jobID)
+		endpoint = fmt.Sprintf("%s/repos/%s/actions/jobs/%d/logs", prov.BaseURL(), encodeGitHubRepo(proj), jobID)
 	} else {
-		endpoint = fmt.Sprintf("%s/api/v4/projects/%s/jobs/%d/trace", c.gitLabBaseURL, url.PathEscape(proj), jobID)
+		endpoint = fmt.Sprintf("%s/api/v4/projects/%s/jobs/%d/trace", prov.BaseURL(), url.PathEscape(proj), jobID)
 	}
 
 	rawBytes, err := c.doGetBytes(ctx, p, endpoint)
@@ -423,9 +616,10 @@ type gitLabJobDTO struct {
 }
 
 func (c *Client) listGitLabPipelines(ctx context.Context, project string, limit int) ([]PipelineInfo, error) {
+	prov := c.providerFor("gitlab")
 	endpoint := fmt.Sprintf(
 		"%s/api/v4/projects/%s/pipelines?per_page=%d",
-		c.gitLabBaseURL,
+		prov.BaseURL(),
 		url.PathEscape(project),
 		limit,
 	)
@@ -443,9 +637,10 @@ func (c *Client) listGitLabPipelines(ctx context.Context, project string, limit 
 }
 
 func (c *Client) getGitLabPipelineDetail(ctx context.Context, project string, pipelineID int64) (PipelineDetail, error) {
+	prov := c.providerFor("gitlab")
 	encoded := url.PathEscape(project)
-	pipelineURL := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d", c.gitLabBaseURL, encoded, pipelineID)
-	jobsURL := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d/jobs?per_page=100", c.gitLabBaseURL, encoded, pipelineID)
+	pipelineURL := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d", prov.BaseURL(), encoded, pipelineID)
+	jobsURL := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d/jobs?per_page=100", prov.BaseURL(), encoded, pipelineID)
 
 	var (
 		plDTO   gitLabPipelineDTO
@@ -554,7 +749,8 @@ type gitHubJobDTO struct {
 }
 
 func (c *Client) listGitHubRuns(ctx context.Context, repo string, limit int) ([]PipelineInfo, error) {
-	endpoint := fmt.Sprintf("%s/repos/%s/actions/runs?per_page=%d", c.gitHubBaseURL, encodeGitHubRepo(repo), limit)
+	prov := c.providerFor("github")
+	endpoint := fmt.Sprintf("%s/repos/%s/actions/runs?per_page=%d", prov.BaseURL(), encodeGitHubRepo(repo), limit)
 	var dto gitHubRunsResponse
 	if err := c.doGetJSON(ctx, "github", endpoint, &dto); err != nil {
 		return nil, err
@@ -568,9 +764,10 @@ func (c *Client) listGitHubRuns(ctx context.Context, repo string, limit int) ([]
 }
 
 func (c *Client) getGitHubRunDetail(ctx context.Context, repo string, runID int64) (PipelineDetail, error) {
+	prov := c.providerFor("github")
 	encodedRepo := encodeGitHubRepo(repo)
-	runURL := fmt.Sprintf("%s/repos/%s/actions/runs/%d", c.gitHubBaseURL, encodedRepo, runID)
-	jobsURL := fmt.Sprintf("%s/repos/%s/actions/runs/%d/jobs?per_page=100", c.gitHubBaseURL, encodedRepo, runID)
+	runURL := fmt.Sprintf("%s/repos/%s/actions/runs/%d", prov.BaseURL(), encodedRepo, runID)
+	jobsURL := fmt.Sprintf("%s/repos/%s/actions/runs/%d/jobs?per_page=100", prov.BaseURL(), encodedRepo, runID)
 
 	var (
 		runDTO  gitHubRunDTO
@@ -669,45 +866,147 @@ func (c *Client) doGetJSON(ctx context.Context, provider, endpoint string, targe
 }
 
 func (c *Client) doGetBytes(ctx context.Context, provider, endpoint string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
+	prov := c.providerFor(provider)
+	httpClient := c.resolveHTTPClient()
 
-	if provider == "gitlab" {
-		req.Header.Set("Accept", "application/json")
-		if c.gitLabToken != "" {
-			req.Header.Set("PRIVATE-TOKEN", c.gitLabToken)
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "devops-intelligence/1.0")
-		if c.gitHubToken != "" {
-			req.Header.Set("Authorization", "Bearer "+c.gitHubToken)
+		prov.ApplyAuth(req)
+
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return nil, err
+			}
+			return nil, &APIError{
+				Provider: prov.Name(),
+				Kind:     "network",
+				HasToken: prov.Token() != "",
+				Message:  fmt.Sprintf("Unable to reach %s API: connection failed", prov.Name()),
+				Err:      fmt.Errorf("%w: %v", ErrNetwork, err),
+			}
+		}
+
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxLogBytes))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 {
+			if wait, ok := parseRetryAfter(resp.Header.Get("Retry-After")); ok {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+					continue
+				}
+			}
+		}
+
+		switch {
+		case resp.StatusCode == http.StatusOK:
+			return body, nil
+		case resp.StatusCode == http.StatusUnauthorized:
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "unauthorized",
+				HasToken:   prov.Token() != "",
+				Message:    fmt.Sprintf("%s rejected the configured credentials (401 Unauthorized); reconnect in Settings -> Integrations", prov.Name()),
+				Err:        ErrUnauthorized,
+			}
+		case resp.StatusCode == http.StatusForbidden:
+			if strings.EqualFold(resp.Header.Get("X-RateLimit-Remaining"), "0") ||
+				strings.Contains(strings.ToLower(string(body)), "rate limit") {
+				return nil, &APIError{
+					Provider:   prov.Name(),
+					StatusCode: resp.StatusCode,
+					Kind:       "rate_limited",
+					HasToken:   prov.Token() != "",
+					Message:    fmt.Sprintf("%s API rate limit reached; retry shortly or configure an authenticated token", prov.Name()),
+					Err:        ErrRateLimited,
+				}
+			}
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "forbidden",
+				HasToken:   prov.Token() != "",
+				Message:    fmt.Sprintf("%s denied access (403 Forbidden); verify token permissions or organization SSO authorization", prov.Name()),
+				Err:        ErrForbidden,
+			}
+		case resp.StatusCode == http.StatusNotFound:
+			msg := fmt.Sprintf("%s repository, pipeline, or job was not found or is private", prov.Name())
+			if prov.Token() == "" {
+				msg = fmt.Sprintf("%s repository may be private or inaccessible without a connected token (404); connect %s in Settings -> Integrations or check the path", prov.Name(), prov.Name())
+			}
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "not_found",
+				HasToken:   prov.Token() != "",
+				Message:    msg,
+				Err:        ErrResourceNotFound,
+			}
+		case resp.StatusCode == http.StatusTooManyRequests:
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "rate_limited",
+				HasToken:   prov.Token() != "",
+				Message:    fmt.Sprintf("%s API is throttling requests (429 Too Many Requests); please retry shortly", prov.Name()),
+				Err:        ErrRateLimited,
+			}
+		case resp.StatusCode >= http.StatusInternalServerError && resp.StatusCode <= 599:
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "upstream",
+				HasToken:   prov.Token() != "",
+				Message:    fmt.Sprintf("%s returned a temporary service error (HTTP %d); retry shortly", prov.Name(), resp.StatusCode),
+				Err:        fmt.Errorf("%w: HTTP %d", ErrUpstream, resp.StatusCode),
+			}
+		default:
+			return nil, &APIError{
+				Provider:   prov.Name(),
+				StatusCode: resp.StatusCode,
+				Kind:       "http_error",
+				HasToken:   prov.Token() != "",
+				Message:    fmt.Sprintf("%s API returned HTTP %d", prov.Name(), resp.StatusCode),
+				Err:        ErrUpstream,
+			}
 		}
 	}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+	return nil, &APIError{
+		Provider: prov.Name(),
+		Kind:     "rate_limited",
+		HasToken: prov.Token() != "",
+		Message:  fmt.Sprintf("%s API rate limit exceeded", prov.Name()),
+		Err:      ErrRateLimited,
 	}
-	defer resp.Body.Close()
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLogBytes))
-	if err != nil {
-		return nil, err
+func parseRetryAfter(raw string) (time.Duration, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultRateWait, true
 	}
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return body, nil
-	case http.StatusNotFound:
-		return nil, ErrResourceNotFound
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, ErrAuthRejected
-	default:
-		return nil, fmt.Errorf("%s API returned HTTP %d", provider, resp.StatusCode)
+	secs, err := strconv.Atoi(trimmed)
+	if err != nil || secs < 0 {
+		return 0, false
 	}
+	wait := time.Duration(secs) * time.Second
+	if wait > maxRateLimitWait {
+		return 0, false
+	}
+	return wait, true
 }
 
 func isFailureStatus(status string) bool {

@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Moon, RefreshCw, Settings, ShieldCheck, Sun } from "lucide-react";
+import type { FormEvent } from "react";
+import {
+  GitBranch,
+  KeyRound,
+  LoaderCircle,
+  Moon,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
 
 import {
   getAiHealth,
@@ -14,6 +24,13 @@ import {
   type ObservabilityConfigStatus,
 } from "../services/devopsApi";
 import { getSecurityStatus, type SecurityStatus } from "../services/advancedApi";
+import {
+  connectGitIntegration,
+  disconnectGitIntegration,
+  listGitIntegrations,
+  type GitIntegrationStatus,
+  type GitProviderType,
+} from "../services/integrationsApi";
 import { StateNotice, StatusBadge } from "./ui";
 
 interface SettingsViewProps {
@@ -55,25 +72,38 @@ export function SettingsView({
   const [security, setSecurity] = useState<SecurityStatus | null>(null);
   const [cicd, setCicd] = useState<CicdConfigStatus | null>(null);
   const [obs, setObs] = useState<ObservabilityConfigStatus | null>(null);
+  const [gitIntegrations, setGitIntegrations] = useState<GitIntegrationStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [switchingModel, setSwitchingModel] = useState(false);
   const [switchNotice, setSwitchNotice] = useState("");
 
+  const [editingProvider, setEditingProvider] = useState<GitProviderType | null>(
+    null,
+  );
+  const [tokenInput, setTokenInput] = useState("");
+  const [baseUrlInput, setBaseUrlInput] = useState("");
+  const [labelInput, setLabelInput] = useState("");
+  const [savingIntegration, setSavingIntegration] = useState(false);
+  const [integrationError, setIntegrationError] = useState("");
+  const [integrationNotice, setIntegrationNotice] = useState("");
+
   const loadSettings = useCallback(async () => {
     setLoading(true);
     setError("");
-    const [aiRes, secRes, cicdRes, obsRes] = await Promise.allSettled([
+    const [aiRes, secRes, cicdRes, obsRes, gitRes] = await Promise.allSettled([
       getAiHealth(),
       getSecurityStatus(),
       getCicdConfig(),
       getObservabilityConfig(),
+      listGitIntegrations(),
     ]);
 
     if (aiRes.status === "fulfilled") setAiHealth(aiRes.value);
     if (secRes.status === "fulfilled") setSecurity(secRes.value);
     if (cicdRes.status === "fulfilled") setCicd(cicdRes.value);
     if (obsRes.status === "fulfilled") setObs(obsRes.value);
+    if (gitRes.status === "fulfilled") setGitIntegrations(gitRes.value.items);
 
     const failures = [aiRes, secRes, cicdRes, obsRes].filter(
       (r) => r.status === "rejected",
@@ -83,6 +113,70 @@ export function SettingsView({
     }
     setLoading(false);
   }, []);
+
+  const openConnectForm = (item: GitIntegrationStatus) => {
+    setEditingProvider(item.provider);
+    setTokenInput("");
+    setBaseUrlInput(item.base_url);
+    setLabelInput(item.label || "");
+    setIntegrationError("");
+    setIntegrationNotice("");
+  };
+
+  const handleSaveIntegration = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!editingProvider || !tokenInput.trim() || savingIntegration) return;
+
+    setSavingIntegration(true);
+    setIntegrationError("");
+    setIntegrationNotice("");
+    try {
+      const saved = await connectGitIntegration({
+        provider: editingProvider,
+        token: tokenInput.trim(),
+        base_url: baseUrlInput.trim() || undefined,
+        label: labelInput.trim() || undefined,
+        validate_token: true,
+      });
+      setTokenInput("");
+      setEditingProvider(null);
+      setIntegrationNotice(
+        `Connected ${saved.provider === "github" ? "GitHub" : "GitLab"}${
+          saved.account_login ? ` as @${saved.account_login}` : ""
+        }. Credentials are encrypted server-side.`,
+      );
+      await loadSettings();
+    } catch (err) {
+      setIntegrationError(
+        err instanceof Error ? err.message : "Failed to save integration token.",
+      );
+    } finally {
+      setSavingIntegration(false);
+    }
+  };
+
+  const handleDisconnectIntegration = async (item: GitIntegrationStatus) => {
+    setSavingIntegration(true);
+    setIntegrationError("");
+    setIntegrationNotice("");
+    try {
+      await disconnectGitIntegration(item.provider, item.base_url);
+      if (editingProvider === item.provider) {
+        setEditingProvider(null);
+        setTokenInput("");
+      }
+      setIntegrationNotice(
+        `Disconnected stored ${item.provider === "github" ? "GitHub" : "GitLab"} credentials.`,
+      );
+      await loadSettings();
+    } catch (err) {
+      setIntegrationError(
+        err instanceof Error ? err.message : "Failed to disconnect integration.",
+      );
+    } finally {
+      setSavingIntegration(false);
+    }
+  };
 
   const handleModelChange = async (nextModel: string) => {
     if (!nextModel || nextModel === aiHealth?.configured_model) return;
@@ -302,7 +396,10 @@ export function SettingsView({
                   <tr>
                     <td>GitHub Actions</td>
                     <td className="mono">
-                      {cicd?.github_default_repo || "api.github.com"}
+                      {cicd?.github_base_url || "https://api.github.com"}
+                      {cicd?.github_default_repo
+                        ? ` (${cicd.github_default_repo})`
+                        : ""}
                     </td>
                     <td>
                       <StatusBadge
@@ -349,6 +446,192 @@ export function SettingsView({
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="panel table-panel" aria-label="Git Provider Integrations">
+            <div className="panel-subhead">
+              <GitBranch {...iconProps} />
+              <h2>Git Provider Integrations</h2>
+            </div>
+
+            {integrationError && (
+              <div className="integration-notice-wrap">
+                <StateNotice variant="error">{integrationError}</StateNotice>
+              </div>
+            )}
+            {integrationNotice && (
+              <div className="integration-notice-wrap">
+                <StateNotice variant="info">{integrationNotice}</StateNotice>
+              </div>
+            )}
+
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Base URL</th>
+                    <th>Authentication</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gitIntegrations.map((item) => {
+                    const displayName =
+                      item.provider === "github" ? "GitHub" : "GitLab";
+                    const providerDesc =
+                      item.provider === "github"
+                        ? "GitHub Actions workflows and private repository cloning"
+                        : "GitLab CI/CD pipelines and private repository cloning";
+                    const isEditing = editingProvider === item.provider;
+
+                    return (
+                      <tr key={`${item.provider}-${item.base_url}`}>
+                        <td>
+                          <div className="integration-provider-title">
+                            {displayName}
+                          </div>
+                          <div className="integration-provider-desc">
+                            {providerDesc}
+                          </div>
+                        </td>
+                        <td className="mono">{item.base_url}</td>
+                        <td className="mono">
+                          {item.auth_source === "stored"
+                            ? `PAT ·•••${item.token_last4}${
+                                item.account_login
+                                  ? ` (@${item.account_login})`
+                                  : ""
+                              }`
+                            : item.auth_source === "env"
+                              ? "Server .env token"
+                              : "Public access only"}
+                        </td>
+                        <td>
+                          <StatusBadge
+                            tone={item.configured ? "ok" : "neutral"}
+                            dot={item.configured}
+                          >
+                            {item.configured ? "Connected" : "Not connected"}
+                          </StatusBadge>
+                        </td>
+                        <td>
+                          <div className="integration-actions-cell">
+                            <button
+                              type="button"
+                              className="table-action"
+                              onClick={() => openConnectForm(item)}
+                              disabled={savingIntegration}
+                            >
+                              <KeyRound size={12} strokeWidth={1.75} />
+                              {isEditing
+                                ? "Editing"
+                                : item.auth_source === "stored"
+                                  ? "Update PAT"
+                                  : "Connect PAT"}
+                            </button>
+                            {item.auth_source === "stored" && (
+                              <button
+                                type="button"
+                                className="table-action"
+                                onClick={() => handleDisconnectIntegration(item)}
+                                disabled={savingIntegration}
+                              >
+                                Disconnect
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {editingProvider && (
+              <form className="integration-form" onSubmit={handleSaveIntegration}>
+                <div className="integration-form-header">
+                  <strong>
+                    Connect {editingProvider === "github" ? "GitHub" : "GitLab"}{" "}
+                    Personal Access Token
+                  </strong>
+                  <span className="meta">
+                    {editingProvider === "github"
+                      ? "Recommended fine-grained PAT permissions: Metadata (Read-only), Actions (Read-only), Contents (Read-only)."
+                      : "Recommended GitLab PAT scopes: read_api and read_repository."}
+                  </span>
+                </div>
+
+                <div className="integration-form-grid">
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(event) => setTokenInput(event.target.value)}
+                    placeholder={
+                      editingProvider === "github"
+                        ? "github_pat_... or ghp_..."
+                        : "glpat-..."
+                    }
+                    aria-label="Personal Access Token"
+                    autoComplete="off"
+                    disabled={savingIntegration}
+                    required
+                  />
+                  <input
+                    type="text"
+                    value={baseUrlInput}
+                    onChange={(event) => setBaseUrlInput(event.target.value)}
+                    placeholder={
+                      editingProvider === "github"
+                        ? "https://github.com"
+                        : "https://gitlab.com"
+                    }
+                    aria-label="Provider base URL"
+                    disabled={savingIntegration}
+                  />
+                  <input
+                    type="text"
+                    value={labelInput}
+                    onChange={(event) => setLabelInput(event.target.value)}
+                    placeholder="Optional label (e.g. work-org)"
+                    aria-label="Credential label"
+                    disabled={savingIntegration}
+                  />
+                </div>
+
+                <div className="integration-form-actions">
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={!tokenInput.trim() || savingIntegration}
+                  >
+                    {savingIntegration ? (
+                      <LoaderCircle {...iconProps} className="spin" />
+                    ) : (
+                      <KeyRound {...iconProps} />
+                    )}
+                    {savingIntegration ? "Validating..." : "Validate & Save"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setEditingProvider(null);
+                      setTokenInput("");
+                      setIntegrationError("");
+                    }}
+                    disabled={savingIntegration}
+                  >
+                    Cancel
+                  </button>
+                  <span className="meta">
+                    Encrypted at rest in backend storage; never sent to browser storage or LLMs.
+                  </span>
+                </div>
+              </form>
+            )}
           </section>
 
           <section className="panel table-panel">

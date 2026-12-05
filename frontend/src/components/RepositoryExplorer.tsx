@@ -41,12 +41,27 @@ const FILE_TYPES = [
 
 interface RepositoryExplorerProps {
   onAskRepoQuestion?: (params: { repoId?: string; question: string }) => void;
+  onOpenSettings?: () => void;
+}
+
+function isAuthRelatedRepoError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("settings") ||
+    lower.includes("authentication") ||
+    lower.includes("credentials") ||
+    lower.includes("token") ||
+    lower.includes("permission") ||
+    lower.includes("401") ||
+    lower.includes("403")
+  );
 }
 
 const iconProps = { size: 16, strokeWidth: 1.5 } as const;
 
 export function RepositoryExplorer({
   onAskRepoQuestion,
+  onOpenSettings,
 }: RepositoryExplorerProps) {
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<string>("");
@@ -56,6 +71,7 @@ export function RepositoryExplorer({
     "/Users/akshayraina/Workspace/devops-intelligence",
   );
   const [repoNameInput, setRepoNameInput] = useState("");
+  const [repoBranchInput, setRepoBranchInput] = useState("");
   const [ingesting, setIngesting] = useState(false);
 
   const [loadingRepos, setLoadingRepos] = useState(true);
@@ -130,11 +146,16 @@ export function RepositoryExplorer({
     setIngesting(true);
     setError("");
     try {
-      const summary = await ingestRepository(trimmedPath, repoNameInput);
+      const summary = await ingestRepository(
+        trimmedPath,
+        repoNameInput,
+        repoBranchInput,
+      );
       await loadRepos();
       setSelectedRepoId(summary.repo_id);
       await loadFilesForRepo(summary.repo_id);
       setRepoNameInput("");
+      setRepoBranchInput("");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Repository ingestion failed",
@@ -149,7 +170,11 @@ export function RepositoryExplorer({
     setIngesting(true);
     setError("");
     try {
-      await ingestRepository(repo.path, repo.name);
+      await ingestRepository(
+        repo.source_url || repo.path,
+        repo.name,
+        repo.git_branch || undefined,
+      );
       await loadRepos();
       if (selectedRepoId === repo.repo_id) {
         await loadFilesForRepo(repo.repo_id);
@@ -224,8 +249,9 @@ export function RepositoryExplorer({
         <div>
           <h1>Repository Explorer</h1>
           <p>
-            Ingest local repositories, parse Dockerfiles, Kubernetes YAML, Helm
-            charts, and Terraform, and run semantic RAG search.
+            Ingest local repositories or remote Git URLs (public or private),
+            parse Dockerfiles, Kubernetes YAML, Helm charts, and Terraform, and
+            run semantic RAG search.
           </p>
         </div>
 
@@ -242,17 +268,34 @@ export function RepositoryExplorer({
         </div>
       </div>
 
-      {error && <StateNotice variant="error">{error}</StateNotice>}
+      {error && (
+        <StateNotice
+          variant="error"
+          action={
+            onOpenSettings && isAuthRelatedRepoError(error) ? (
+              <button
+                type="button"
+                className="table-action"
+                onClick={onOpenSettings}
+              >
+                Open Settings
+              </button>
+            ) : undefined
+          }
+        >
+          {error}
+        </StateNotice>
+      )}
 
       <section className="panel repo-ingest-panel">
-        <h2>Ingest local repository</h2>
+        <h2>Ingest local or remote Git repository</h2>
         <form className="repo-ingest-form" onSubmit={handleIngest}>
           <input
             type="text"
             value={repoPathInput}
             onChange={(event) => setRepoPathInput(event.target.value)}
-            placeholder="/path/to/local/repository"
-            aria-label="Local repository path"
+            placeholder="/path/to/repo or https://github.com/org/repo.git"
+            aria-label="Repository path or Git URL"
             disabled={ingesting}
           />
           <input
@@ -261,6 +304,14 @@ export function RepositoryExplorer({
             onChange={(event) => setRepoNameInput(event.target.value)}
             placeholder="Optional display name"
             aria-label="Repository display name"
+            disabled={ingesting}
+          />
+          <input
+            type="text"
+            value={repoBranchInput}
+            onChange={(event) => setRepoBranchInput(event.target.value)}
+            placeholder="Optional branch"
+            aria-label="Repository branch"
             disabled={ingesting}
           />
           <button
@@ -320,9 +371,12 @@ export function RepositoryExplorer({
                         {repo.file_count} files · {repo.chunk_count} chunks
                       </span>
                     </div>
-                    <span className="repo-card-path mono">{repo.path}</span>
-                    {(repo.git_branch || repo.git_commit) && (
+                    <span className="repo-card-path mono">
+                      {repo.source_url || repo.path}
+                    </span>
+                    {(repo.is_remote || repo.git_branch || repo.git_commit) && (
                       <span className="meta">
+                        {repo.is_remote ? "remote · " : ""}
                         git: {repo.git_branch || "HEAD"}
                         {repo.git_commit ? ` (${repo.git_commit})` : ""}
                       </span>

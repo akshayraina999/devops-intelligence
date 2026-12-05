@@ -37,6 +37,12 @@ DevOps Intelligence accesses Kubernetes clusters, CI/CD logs, repositories, and 
 ### 2.5 Configuration & Repository Hygiene
 - Root `.env`, `ai-agent/.env`, `ai-agent/.data/*.db`, `ai-agent/.chroma/`, `.dev-logs/`, and `.dev-pids/` are excluded in `.gitignore`, with placeholder templates kept in `.env.example` and `infrastructure/docker/.env.example`.
 
+### 2.6 Git Provider Credential Hygiene Rules (`feature/git-provider-auth`)
+- **Least privilege:** Fine-grained read-only tokens only — GitHub (`Metadata: Read-only`, `Actions: Read-only`, `Contents: Read-only`) and GitLab (`read_repository`, `read_api`); avoid classic broad PATs.
+- **Encrypted at rest, write-only API:** Store provider credentials encrypted in `ai-agent/.data/governance.db` (or OS keyring), never in browser `localStorage`, LLM prompts, application logs, `.git/config`, or `repositories.json`. `GET` endpoints return masked metadata (`configured`, `host`, `last_4`) and support explicit disconnect/revocation.
+- **Ephemeral Git transport:** Inject clone/fetch tokens strictly via runtime `GIT_ASKPASS` or `http.extraHeader` rather than embedding tokens in repository URLs, and scrub `stderr` through `redact_sensitive_text`.
+- **Production upgrade path:** Transition from fine-grained PATs to short-lived **GitHub App** installation tokens for multi-user environments.
+
 ---
 
 ## 3. Remaining Production Hardening Items

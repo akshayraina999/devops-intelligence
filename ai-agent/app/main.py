@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import inspect
 
 from fastapi import FastAPI
@@ -6,15 +7,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.advanced import router as advanced_router
 from app.api.routes.ai import router as ai_router
 from app.api.routes.incidents import router as incidents_router
+from app.api.routes.integrations import router as integrations_router
 from app.api.routes.repos import router as repos_router
 from app.core.config import settings
+from app.core.credentials import sync_all_stored_credentials
 from app.core.security import SecurityAndRateLimitMiddleware
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await sync_all_stored_credentials()
+    yield
 
 
 _fastapi_kwargs: dict[str, object] = {
     "title": settings.app_name,
     "version": settings.app_version,
     "description": "Local-first AI-powered DevOps Intelligence Platform",
+    "lifespan": _lifespan,
 }
 if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
     # ChromaDB registers an OpenTelemetry provider on import, triggering FastAPI's
@@ -75,5 +85,10 @@ app.include_router(
 
 app.include_router(
     advanced_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    integrations_router,
     prefix="/api/v1",
 )

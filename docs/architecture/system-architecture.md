@@ -138,5 +138,26 @@ Planned Production Extensions: PostgreSQL (multi-replica scale) · OIDC/SSO · T
 
 ---
 
+## 8. Planned Private Repository & Git Provider Authentication Architecture (`feature/git-provider-auth`)
+
+Both **CI/CD Pipelines (`devops-engine/internal/cicd/`)** and **Repository RAG (`ai-agent/app/rag/`)** share one server-side credential architecture:
+
+```text
+  React UI (Settings → Integrations · Deployments · Infrastructure)
+     │  (write-only PAT submission; raw tokens never stored in localStorage or returned on GET)
+     ▼
+  ai-agent (FastAPI) — Encrypted Provider Credential Store (`governance.db` + `.env` fallback)
+     ├──► Remote Repo RAG (`git clone/fetch --depth 1` via ephemeral `GIT_ASKPASS` / `http.extraHeader`)
+     └──► Server-side credential lookup shared with `devops-engine`
+            ▼
+  devops-engine (Go `internal/cicd`) — `GitProvider` (`GitHubProvider`, `GitLabProvider`)
+     └──► Public-first access + granular `401` / `403` / `404` (private-or-missing) / `429` error handling
+```
+
+- **Phase 1 (Development & Testing):** Fine-grained read-only PATs managed via `Settings → Integrations` (keyed by `(provider, base_url)` to support `github.com`, `gitlab.com`, and self-hosted GitLab/GitHub Enterprise), keeping unauthenticated public repos working seamlessly.
+- **Phase 2 (Production Upgrade):** Replace long-lived GitHub PATs inside `GitHubProvider` with short-lived **GitHub App** installation tokens (`Metadata: Read-only`, `Actions: Read-only`, `Contents: Read-only`).
+
+---
+
 **Document ownership:** DevOps Intelligence Project  
 **Review policy:** Update whenever architectural layers, data stores, or service boundaries change.

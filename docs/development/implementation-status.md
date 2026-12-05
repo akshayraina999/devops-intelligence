@@ -86,6 +86,8 @@ A feature must not be marked as tested merely because its source code exists.
 | External SSO / OIDC login | Planned | Static bearer RBAC tokens (`viewer`, `operator`, `admin`) are implemented |
 | Automated GitOps branch/PR generation | Planned | Remediation actions support dry-run diffs and gated allowlisted `kubectl` actions only |
 | Unauthenticated GitHub Actions job logs | Limitation | Listing public GitHub runs/jobs works without a token; downloading job logs requires `GITHUB_TOKEN` per GitHub API rules |
+| Private GitHub & GitLab repo & CI/CD PAT auth (Phase 1) | Implemented (`feature/git-provider-auth`) | Encrypted PAT storage (`governance.db`), `Settings → Integrations` UI, remote shallow cloning (`GIT_ASKPASS`), Go `GitProvider` `401/403/404/429` error mapping |
+| GitHub App installation tokens (Phase 2) | Planned | Short-lived installation token exchange for production GitHub organizations |
 
 ## 7. Verification Requirements
 

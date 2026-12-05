@@ -163,6 +163,7 @@ Tasks:
 - ✅ Implement semantic retrieval (`app/rag/embeddings.py`).
 - ✅ Return source-file references and relevant sections.
 - ✅ Support repository-based troubleshooting (`RepositoryExplorer.tsx` + inline AI).
+- ✅ Add managed shallow remote Git cloning (`git clone --depth 1`) for HTTPS/SSH repository URLs via server-side `GIT_ASKPASS` (`app/rag/git_remote.py`) without persisting credentials in `.git/config` or `repositories.json`.
 
 Completion criteria:
 - Repositories can be indexed.
@@ -183,6 +184,9 @@ Tasks:
 - ✅ Correlate failures with commits and Kubernetes workloads.
 - ✅ Analyze deployment failures (inline per-job & pipeline AI diagnosis).
 - ✅ Display pipeline investigation results (`CicdPipelines.tsx`).
+- ✅ Formalize unified Go `GitProvider` abstraction (`gitHubProvider` / `gitLabProvider`) with `GITHUB_BASE_URL` support, public-first fallback, and granular `401` / `403` / `404` (private-or-inaccessible) / `429` error handling.
+- ✅ Add **Settings → Integrations** UI (`SettingsView.tsx`) + encrypted server-side credential storage (`governance.db` via `app/core/credentials.py`) for read-only fine-grained PATs (GitHub `Metadata`/`Actions`/`Contents` read-only; GitLab `read_repository`/`read_api`) synced to `devops-engine`.
+- [ ] Upgrade production GitHub integration from fine-grained PATs to short-lived GitHub App installation tokens (Phase 2).
 
 Completion criteria:
 - Pipeline information is retrieved from actual integrations.

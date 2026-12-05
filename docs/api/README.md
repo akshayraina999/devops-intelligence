@@ -133,6 +133,11 @@ Supports optional target scoping fields: `kubernetes_context`, `namespace`, `pod
 
 ## 5. Remaining Planned API Extensions
 
+- Private Git provider integrations & connection status (`Settings → Integrations` on branch `feature/git-provider-auth`):
+  - `GET /api/v1/integrations/git` — Masked connection status per `(provider, base_url)` (`configured`, `host`, `last_4`, `scopes`; never returns raw tokens).
+  - `POST /api/v1/integrations/git` & `DELETE /api/v1/integrations/git/{provider}` — Validate, store encrypted fine-grained PATs, and disconnect providers.
+  - Remote Git HTTPS/SSH URL + branch support on `POST /api/v1/repos/ingest` via ephemeral `GIT_ASKPASS` / SSH cloning.
+  - Granular `401` / `403` / `404` / `429` status mapping across Go `GitProvider` (`GitHubProvider`, `GitLabProvider`) + `GITHUB_BASE_URL` enterprise support.
 - Kubernetes `DaemonSet` and standalone `EndpointSlice` / `Endpoints` endpoints.
 - External OIDC / SSO identity endpoints.
 - Direct cloud account inventory APIs (AWS / Azure / GCP SDKs).

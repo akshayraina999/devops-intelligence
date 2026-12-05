@@ -6,8 +6,6 @@ from typing import Literal
 
 import yaml
 
-from app.agent.tools import redact_sensitive_text
-
 RepoFileType = Literal[
     "dockerfile",
     "kubernetes",
@@ -196,6 +194,8 @@ def classify_and_parse_file(
     lower_name = path.name.lower()
     lower_path = rel_path.lower().replace("\\", "/")
     suffix = path.suffix.lower()
+
+    from app.agent.tools import redact_sensitive_text
 
     safe_content = redact_sensitive_text(raw_content)
 

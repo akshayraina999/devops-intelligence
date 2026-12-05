@@ -4,12 +4,15 @@ from pydantic import BaseModel, Field
 class IngestRepoRequest(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     name: str | None = Field(default=None, max_length=128)
+    branch: str | None = Field(default=None, max_length=128)
 
 
 class RepoSummaryResponse(BaseModel):
     repo_id: str
     name: str
     path: str
+    source_url: str | None = None
+    is_remote: bool = False
     git_branch: str | None = None
     git_commit: str | None = None
     file_count: int

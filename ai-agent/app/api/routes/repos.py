@@ -26,6 +26,8 @@ def _to_summary(record: RepositoryRecord) -> RepoSummaryResponse:
         repo_id=record.repo_id,
         name=record.name,
         path=record.path,
+        source_url=record.source_url,
+        is_remote=record.is_remote,
         git_branch=record.git_branch,
         git_commit=record.git_commit,
         file_count=record.file_count,
@@ -49,6 +51,7 @@ async def ingest_repository(request: IngestRepoRequest):
             repository_store.ingest_repository,
             request.path,
             request.name,
+            request.branch,
         )
         return _to_summary(record)
     except ValueError as exc:
